@@ -2,11 +2,11 @@
   "independent_ppo": {
     "actors": "separate local observation policies",
     "other_platforms_during_training": "held idle",
-    "timesteps_per_platform": 256
+    "timesteps_per_platform": 50000
   },
   "mappo": {
     "actors": "parameter-shared decentralized local actors",
     "critic": "centralized joint-observation critic",
-    "total_timesteps": 512
+    "total_timesteps": 50000
   }
 }

@@ -178,7 +178,8 @@ def run_benchmark_episode(env: RailwayTerminusEnv, policy_fn: Callable[[RailwayT
     total_rules = env.rule_compliance_count + env.rule_violation_count
     rule_rate = round(100.0 * env.rule_compliance_count / max(1, total_rules), 1)
     avg_wait = round(env.total_wait / max(1, env.trains_served), 2)
-    avg_util = round(100.0 * (sum(utilization_samples) / max(1, len(utilization_samples))), 1)
+    fallback_util = sum(utilization_samples) / max(1, len(utilization_samples))
+    avg_util = round(100.0 * env.episode_metrics.get("platform_utilization", fallback_util), 1)
 
     return {
         "trains_served": env.trains_served,
@@ -196,9 +197,33 @@ def run_benchmark_episode(env: RailwayTerminusEnv, policy_fn: Callable[[RailwayT
     }
 
 
+def mgr_chennai_central_disrupted_scenario(seed: int = 42):
+    """Real MAS timetable under OHE platform closures and stochastic arrival delays."""
+    import random
+    rng = random.Random(seed)
+    cfg = mgr_chennai_central_real_scenario(seed=seed)
+    cfg.name = "mgr_chennai_central_disrupted"
+    # Close 3 platforms during peak windows (2 main, 1 suburban)
+    for pid, window in [(3, (150, 360)), (7, (240, 480)), (14, (200, 420))]:
+        if pid < len(cfg.platforms):
+            cfg.platforms[pid].closure_intervals.append(window)
+    # Apply stochastic arrival delays (5-25 ticks = 10-50 mins) to 35% of Express trains
+    for tr in cfg.trains:
+        if tr.priority == 0 and rng.random() < 0.35:
+            delay_ticks = rng.randint(5, 25)
+            tr.scheduled_arrival += delay_ticks
+            tr.arrival_delay = delay_ticks
+            tr.delay_mins = delay_ticks * 2
+            tr.unexpected = True
+    cfg.trains.sort(key=lambda tr: (tr.scheduled_arrival, tr.id))
+    cfg.horizon = max(tr.scheduled_arrival + tr.dwell_time for tr in cfg.trains) + 40
+    return cfg
+
+
 def run_benchmark(scenario_name: str = "mgr_chennai_central_real", seed: int = 42, model_path: Optional[str] = None):
     scenario_map = {
         "mgr_chennai_central_real": mgr_chennai_central_real_scenario,
+        "mgr_chennai_central_disrupted": mgr_chennai_central_disrupted_scenario,
         "mgr_chennai_central": mgr_chennai_central_scenario,
         "default": default_scenario,
     }
@@ -283,7 +308,7 @@ def run_benchmark(scenario_name: str = "mgr_chennai_central_real", seed: int = 4
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Railway Terminal Rescheduling Benchmark")
-    parser.add_argument("--scenario", default="mgr_chennai_central_real", choices=["mgr_chennai_central_real", "mgr_chennai_central", "default"])
+    parser.add_argument("--scenario", default="mgr_chennai_central_real", choices=["mgr_chennai_central_real", "mgr_chennai_central_disrupted", "mgr_chennai_central", "default"])
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--model", type=str, default=None)
     args = parser.parse_args()

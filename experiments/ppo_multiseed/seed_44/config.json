@@ -2,7 +2,7 @@
   "algorithm": "centralized_shared_parameter_ppo",
   "scenario": "moderate_traffic",
   "seed": 44,
-  "total_timesteps": 512,
+  "total_timesteps": 50000,
   "coordination": "lowest_id",
   "n_steps": 256,
   "batch_size": 256,

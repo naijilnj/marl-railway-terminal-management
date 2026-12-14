@@ -86,23 +86,20 @@ class BipartiteMatchingCoordinator:
         # Using negative weights for linear_sum_assignment (min-cost matching)
         cost_matrix = np.full((n_pfs, n_trains), 1e6, dtype=np.float64)
 
-        has_suburban = any(getattr(p, "section", "") == "suburban" for p in env.scenario.platforms)
-
         for i, agent in enumerate(free_agents):
             platform = env._platform_by_agent[agent]
             corridor = env.get_throat_corridor(platform.id)
-            throat_locked = env.throat_locked_until.get(corridor, -1) >= env.t
+            throat_locked = (
+                env.throat_locked_until.get(corridor, -1) >= env.t
+                or env.approach_busy_until.get(platform.approach_group, 0) > env.t
+            )
 
             for j, item in enumerate(env.queue):
                 train: TrainSpec = item["spec"]
                 wait = item["wait"]
 
-                # Hard constraints
-                if not length_ok(platform.length_class, train.length_class):
-                    continue
-                if train.electrified_required and not platform.electrified:
-                    continue
-                if not section_ok(platform.section, train.section, has_suburban):
+                # Hard constraints (unified with env._is_compatible)
+                if not env._is_compatible(platform, train):
                     continue
 
                 # Feasible edge

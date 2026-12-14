@@ -18,21 +18,34 @@
   ],
   "test_scenario_seeds": [
     1000001,
-    1000002
+    1000002,
+    1000003,
+    1000004,
+    1000005,
+    1000006,
+    1000007,
+    1000008,
+    1000009,
+    1000010,
+    1000011,
+    1000012,
+    1000013,
+    1000014,
+    1000015
   ],
-  "total_timesteps_per_seed": 512,
+  "total_timesteps_per_seed": 50000,
   "coordination": "lowest_id",
   "evaluation_coordination_methods": [
     "lowest_id",
     "random",
     "coordinated"
   ],
+  "matching_controller_note": "Maximum-weight matching allocates from the full feasible graph and does not use policy actions; it is evaluated as a separate baseline.",
   "training_test_seed_overlap": false,
   "hardware_runtime_recorded_per_seed": true,
   "additional_learning_architectures": [
     "independent_ppo",
     "mappo"
   ],
-  "independent_training_note": "Each local policy is trained with other platforms held idle.",
-  "matching_controller_note": "Maximum-weight matching allocates from the full feasible graph and does not use policy actions; it is evaluated as a separate baseline."
+  "independent_training_note": "Each local policy is trained with other platforms held idle."
 }

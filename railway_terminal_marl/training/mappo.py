@@ -31,7 +31,12 @@ class MAPPOPolicy(nn.Module):
             nn.Linear(128, 1),
         )
 
-    def act(self, local_observations: np.ndarray, deterministic: bool = True) -> Dict[str, int]:
+    def act(
+        self,
+        local_observations: np.ndarray,
+        deterministic: bool = True,
+        agents: List[str] | None = None,
+    ) -> Dict[str, int]:
         with torch.no_grad():
             device = next(self.parameters()).device
             local = torch.as_tensor(local_observations, dtype=torch.float32, device=device)
@@ -40,11 +45,24 @@ class MAPPOPolicy(nn.Module):
                 actions = distribution.logits.argmax(dim=-1)
             else:
                 actions = distribution.sample()
-        return {f"platform_{i}": int(value) for i, value in enumerate(actions.tolist())}
+        names = agents if agents is not None else [f"platform_{i}" for i in range(len(actions))]
+        return {agent: int(value) for agent, value in zip(names, actions.tolist())}
 
 
-def _joint_observation(observations, agents):
-    return np.concatenate([observations[agent] for agent in agents]).astype(np.float32)
+def _local_with_platform_id(observations: Dict[str, np.ndarray], agents: List[str]) -> np.ndarray:
+    denom = max(1, len(agents) - 1)
+    return np.stack([
+        np.concatenate([observations[agent], [idx / denom]]).astype(np.float32)
+        for idx, agent in enumerate(agents)
+    ])
+
+
+def _joint_observation(local_with_ids: np.ndarray) -> np.ndarray:
+    return local_with_ids.reshape(-1).astype(np.float32)
+
+
+def _action_masks(env: RailwayTerminusEnv, agents: List[str]) -> np.ndarray:
+    return np.stack([env.valid_action_mask(agent) for agent in agents])
 
 
 def train_mappo(
@@ -69,7 +87,7 @@ def train_mappo(
     env = RailwayTerminusEnv(scenario=scenario, seed=seed)
     observations, _ = env.reset(seed=seed)
     agents = [f"platform_{platform_id}" for platform_id in platform_ids]
-    local_dim = env.observation_space(agents[0]).shape[0]
+    local_dim = env.observation_space(agents[0]).shape[0] + 1  # +1 normalized platform ID
     global_dim = local_dim * len(agents)
     action_dim = env.action_space(agents[0]).n
     policy = MAPPOPolicy(local_dim, global_dim, action_dim).to(device_obj)
@@ -80,6 +98,7 @@ def train_mappo(
     while step_count < total_timesteps:
         local_rollout = []
         global_rollout = []
+        mask_rollout = []
         action_rollout = []
         log_prob_rollout = []
         reward_rollout = []
@@ -88,12 +107,15 @@ def train_mappo(
         next_value_rollout = []
 
         for _ in range(min(rollout_steps, total_timesteps - step_count)):
-            local = np.stack([observations[agent] for agent in agents]).astype(np.float32)
-            global_state = _joint_observation(observations, agents)
+            local = _local_with_platform_id(observations, agents)
+            global_state = _joint_observation(local)
+            masks = _action_masks(env, agents)
             local_tensor = torch.as_tensor(local, dtype=torch.float32, device=device_obj)
             global_tensor = torch.as_tensor(global_state, dtype=torch.float32, device=device_obj)
+            mask_tensor = torch.as_tensor(masks, dtype=torch.bool, device=device_obj)
             with torch.no_grad():
-                distribution = Categorical(logits=policy.actor(local_tensor))
+                logits = policy.actor(local_tensor).masked_fill(~mask_tensor, -1e8)
+                distribution = Categorical(logits=logits)
                 sampled_actions = distribution.sample()
                 old_log_probs = distribution.log_prob(sampled_actions)
                 value = policy.critic(global_tensor).squeeze(-1)
@@ -107,7 +129,8 @@ def train_mappo(
             if done:
                 next_value = 0.0
             else:
-                next_global = _joint_observation(next_observations, agents)
+                next_local = _local_with_platform_id(next_observations, agents)
+                next_global = _joint_observation(next_local)
                 with torch.no_grad():
                     next_value = float(policy.critic(
                         torch.as_tensor(next_global, dtype=torch.float32, device=device_obj)
@@ -115,6 +138,7 @@ def train_mappo(
 
             local_rollout.append(local)
             global_rollout.append(global_state)
+            mask_rollout.append(masks)
             action_rollout.append(sampled_actions.cpu().numpy())
             log_prob_rollout.append(old_log_probs.cpu().numpy())
             reward_rollout.append(team_reward)
@@ -157,6 +181,9 @@ def train_mappo(
         global_tensor = torch.as_tensor(
             np.asarray(global_rollout), dtype=torch.float32, device=device_obj
         )
+        mask_tensor = torch.as_tensor(
+            np.asarray(mask_rollout), dtype=torch.bool, device=device_obj
+        )
         action_tensor = torch.as_tensor(
             np.asarray(action_rollout), dtype=torch.long, device=device_obj
         )
@@ -173,7 +200,8 @@ def train_mappo(
             permutation = torch.randperm(sample_count, device=device_obj)
             for start in range(0, sample_count, minibatch_size):
                 batch = permutation[start:start + minibatch_size]
-                distribution = Categorical(logits=policy.actor(local_tensor[batch]))
+                logits = policy.actor(local_tensor[batch]).masked_fill(~mask_tensor[batch], -1e8)
+                distribution = Categorical(logits=logits)
                 new_log_probs = distribution.log_prob(action_tensor[batch])
                 ratio = torch.exp(new_log_probs - old_log_prob_tensor[batch])
                 batch_advantages = advantage_tensor[batch]
@@ -220,9 +248,17 @@ def load_mappo(path: str, device: str = "cpu") -> MAPPOPolicy:
 
 
 def mappo_actions(policy: MAPPOPolicy, env: RailwayTerminusEnv) -> Dict[str, int]:
-    local = np.stack([env._observe(agent) for agent in env.agents]).astype(np.float32)
+    obs_map = {agent: env._observe(agent) for agent in env.agents}
+    expected_dim = policy.actor[0].in_features
+    raw_dim = len(next(iter(obs_map.values())))
+    if expected_dim == raw_dim + 1:
+        local = _local_with_platform_id(obs_map, env.agents)
+    else:
+        local = np.stack([obs_map[agent] for agent in env.agents]).astype(np.float32)
+    masks = _action_masks(env, env.agents)
     with torch.no_grad():
         device = next(policy.parameters()).device
         logits = policy.actor(torch.as_tensor(local, dtype=torch.float32, device=device))
-        chosen = logits.argmax(dim=-1).tolist()
+        mask_tensor = torch.as_tensor(masks, dtype=torch.bool, device=device)
+        chosen = logits.masked_fill(~mask_tensor, -1e8).argmax(dim=-1).tolist()
     return {agent: int(action) for agent, action in zip(env.agents, chosen)}

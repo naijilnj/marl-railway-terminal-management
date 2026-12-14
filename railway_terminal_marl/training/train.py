@@ -254,7 +254,8 @@ def record_rollout(
         flat_obs = flatten_observations(obs, raw_env.agents)
         action_vec, _ = model.predict(flat_obs, deterministic=True)
         actions = split_actions(action_vec, raw_env.agents)
-        actions = _filter_actions(raw_env, actions)
+        if coordination == "coordinated":
+            actions = _filter_actions(raw_env, actions)
         obs, _, _, _, _ = raw_env.step(actions)
 
     payload = {

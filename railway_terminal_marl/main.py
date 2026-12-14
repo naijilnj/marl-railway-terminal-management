@@ -66,7 +66,7 @@ def main():
     parser.add_argument("--port", type=int, default=8000, help="port for live/server modes")
     parser.add_argument("--timesteps", type=int, default=40000, help="training timesteps")
     parser.add_argument("--episodes", type=int, help="backward-compatible alias for --timesteps")
-    parser.add_argument("--scenario", choices=["mgr_chennai_central_real", "mgr_chennai_central", "default"], default="mgr_chennai_central_real")
+    parser.add_argument("--scenario", choices=["mgr_chennai_central_real", "mgr_chennai_central_disrupted", "mgr_chennai_central", "default"], default="mgr_chennai_central_real")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
 

@@ -73,6 +73,20 @@ class RailwayTerminusEnv(ParallelEnv):
     def action_space(self, agent):
         return spaces.Discrete(self.max_queue + 1)  # last index = no-op / wait
 
+    def valid_action_mask(self, agent: str) -> np.ndarray:
+        """Return boolean mask over Discrete(max_queue + 1) actions for `agent`."""
+        mask = np.zeros(self.max_queue + 1, dtype=bool)
+        mask[self.max_queue] = True  # wait/no-op is always valid
+        if agent not in self.agents or not self._is_free(agent):
+            return mask
+        platform = self._platform_by_agent[agent]
+        if self.approach_busy_until.get(platform.approach_group, 0) > self.t:
+            return mask
+        for q_idx, row in enumerate(self.queue):
+            if q_idx < self.max_queue and self._is_compatible(platform, row["spec"]):
+                mask[q_idx] = True
+        return mask
+
     def is_compatible(self, platform: Platform, train: TrainSpec) -> bool:
         if not length_ok(platform.length_class, train.length_class):
             return False
@@ -84,6 +98,9 @@ class RailwayTerminusEnv(ParallelEnv):
         return True
 
     def get_throat_corridor(self, platform_id: int) -> str:
+        p = self._platform_by_agent.get(f"platform_{platform_id}")
+        if p is not None and p.approach_group and p.approach_group != "default":
+            return p.approach_group
         if platform_id < 6:
             return "throat_north"
         elif platform_id < 12:
@@ -162,6 +179,9 @@ class RailwayTerminusEnv(ParallelEnv):
 
         # Feature 1-C: Throat Corridor Interlocking
         self.throat_locked_until = {"throat_north": -1, "throat_south": -1, "throat_suburban": -1}
+        for p in self.scenario.platforms:
+            if p.approach_group:
+                self.throat_locked_until.setdefault(p.approach_group, -1)
         self.throat_conflicts = 0
 
         # Feature 1-D: Basin Bridge Yard & Pit Lines
@@ -282,6 +302,7 @@ class RailwayTerminusEnv(ParallelEnv):
             train = self.queue[q_idx]["spec"]
             wait = self.queue[q_idx]["wait"]
             platform = self._platform_by_agent[winner]
+            was_ready = self.platform_ready_at[winner] <= self.t
             to_remove_from_queue.add(q_idx)
             self.platform_busy_until[winner] = self.t + train.dwell_time
             self.platform_ready_at[winner] = self.t + train.dwell_time + platform.turnaround_buffer
@@ -311,7 +332,7 @@ class RailwayTerminusEnv(ParallelEnv):
             ok_berth, violations_berth, _ = self.rule_engine.rule_point_2_berthing(
                 stopping_passenger_train=True,
                 received_on_platform=True,
-                fouling_cleared=(self.platform_ready_at[winner] <= self.t),
+                fouling_cleared=was_ready,
                 beyond_platform=(not length_ok(platform.length_class, train.length_class)),
                 special_permission=False
             )
