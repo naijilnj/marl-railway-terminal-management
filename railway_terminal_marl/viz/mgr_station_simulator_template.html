@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>MGR Chennai Central — Terminus Simulation</title>
+<title>MGR Chennai Central - Terminus Simulation</title>
 <style>
   :root {
     --bg: #0a0e13;
@@ -90,7 +90,7 @@
 <body>
 <div class="wrap">
   <div class="eyebrow">MAS &middot; Southern Railway &middot; MARL Platform Allocation</div>
-  <h1>MGR CHENNAI CENTRAL — TERMINUS SIMULATION</h1>
+  <h1>MGR CHENNAI CENTRAL - TERMINUS SIMULATION</h1>
   <div class="subtitle">Replay of one deterministic rollout from the trained (shared) PPO policy &middot; 17 platforms &middot; 12 main terminal + 5 suburban terminal (Moore Market Complex)</div>
 
   <div class="board">
@@ -109,7 +109,7 @@
       <div id="mainBays"></div>
     </div>
     <div class="terminal-panel">
-      <h2>SUBURBAN TERMINAL — MOORE MARKET COMPLEX <span class="count" id="suburbanCount">0/5 occupied</span></h2>
+      <h2>SUBURBAN TERMINAL - MOORE MARKET COMPLEX <span class="count" id="suburbanCount">0/5 occupied</span></h2>
       <div id="suburbanBays"></div>
     </div>
   </div>
@@ -134,7 +134,7 @@
   </div>
   <div class="footnote">
     Platform structure approximates MGR Chennai Central's real layout (17 platforms: 12 in the main
-    building — including the short bay platform "2A" used for premium short-rake trains — plus 5 at the
+    building - including the short bay platform "2A" used for premium short-rake trains - plus 5 at the
     Moore Market Complex for suburban EMU services). Train names, schedules, and platform assignments
     below are illustrative, generated for this simulation, not pulled from a live timetable.
   </div>
@@ -164,7 +164,7 @@ function renderBays(container, plist) {
         <div class="pf-label">PF ${p.label}</div>
         <div class="pf-meta">${p.length_class}${p.electrified ? ' \u26a1' : ''}</div>
       </div>
-      <div class="occupant" id="occ-${p.id}"><span class="vacant">&mdash; vacant &mdash;</span></div>
+      <div class="occupant" id="occ-${p.id}"><span class="vacant"> vacant </span></div>
       <div class="signal free" id="sig-${p.id}"></div>
     </div>
   `).join('');
@@ -223,7 +223,7 @@ function updateReadouts(tt) {
       sig.className = 'signal busy';
       if (p.section === 'main') mainOccupied++; else suburbanOccupied++;
     } else {
-      occ.innerHTML = `<span class="vacant">&mdash; vacant &mdash;</span>`;
+      occ.innerHTML = `<span class="vacant"> vacant </span>`;
       sig.className = 'signal free';
     }
     const conflictNow = conflictEvents.some(c => c.platform === p.id && c.t === tt);

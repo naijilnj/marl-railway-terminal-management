@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>MGR Chennai Central — Signal Board</title>
+<title>MGR Chennai Central - Signal Board</title>
 <style>
   :root {
     --bg: #05070a; --panel: #0c1117; --panel-border: #1c2933; --tile: #05070a;
@@ -40,9 +40,18 @@
   .cat-express { fill: var(--amber); stroke: var(--amber); } .stroke-express { stroke: var(--amber); }
   .cat-suburban { fill: var(--green); stroke: var(--green); } .stroke-suburban { stroke: var(--green); }
   .conflict-glow { stroke: var(--red) !important; filter: drop-shadow(0 0 5px var(--red)); }
+  .branch-maint { stroke: var(--red); stroke-width: 3.5; stroke-dasharray: 8 5; filter: drop-shadow(0 0 6px rgba(229,72,77,0.7)); fill: none; }
+  .sig.maint { fill: var(--amber); filter: drop-shadow(0 0 6px var(--amber)); }
+  .cat-maint { fill: var(--red); font-weight: 700; letter-spacing: 0.05em; }
+
+  .corridor-bar { display: flex; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+  .corridor-chip { font-family: var(--mono); font-size: 11px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--panel-border); background: var(--panel); display: flex; align-items: center; gap: 8px; }
+  .corridor-chip .status-dot { width: 8px; height: 8px; border-radius: 50%; }
+  .dot-free { background: var(--green); box-shadow: 0 0 5px var(--green); }
+  .dot-locked { background: var(--red); box-shadow: 0 0 6px var(--red); }
 
   .alert-box {
-    position: absolute; left: 20px; bottom: 20px; width: 300px; background: #0a1622;
+    position: absolute; left: 20px; bottom: 20px; width: 340px; background: #0a1622;
     border: 1px solid #2a4a5e; border-radius: 6px; overflow: hidden; box-shadow: 0 6px 24px rgba(0,0,0,0.5);
   }
   .alert-head { background: #123044; padding: 6px 10px; font-family: var(--mono); font-size: 10px; letter-spacing: 0.12em; color: var(--cyan); display:flex; align-items:center; gap:6px; }
@@ -52,6 +61,8 @@
   .alert-item:last-child { border-bottom: none; }
   .alert-item .pf { color: var(--gold); font-weight:700; }
   .alert-item .status { color: var(--red); letter-spacing: 0.05em; }
+  .alert-item .status.info { color: var(--cyan); }
+  .alert-item .status.warn { color: var(--amber); }
   .alert-empty { font-family: var(--mono); font-size: 10.5px; color: var(--text-dim); padding: 6px 4px; }
 
   .legend { display: flex; gap: 16px; margin: 14px 0 0; flex-wrap: wrap; }
@@ -62,19 +73,27 @@
 </head>
 <body>
 <div class="wrap">
-  <div class="nav"><a href="/">&larr; server home</a><a href="/station">&larr; station bay view</a></div>
+  <div class="nav"><a href="/">&larr; server home</a><a href="/station">&larr; station bay view</a><a href="/live">&larr; live dashboard</a></div>
   <div class="topbar">
     <div>
       <div class="eyebrow">MAS &middot; Southern Railway &middot; Interlocking / Platform Signalling</div>
-      <h1>MGR CHENNAI CENTRAL — SIGNAL BOARD</h1>
+      <h1>MGR CHENNAI CENTRAL - SIGNAL BOARD</h1>
     </div>
     <div class="live-badge"><div class="live-dot" id="liveDot"></div><span id="liveLabel">CONNECTING</span></div>
+  </div>
+
+  <div class="corridor-bar" id="corridorBar">
+    <div class="corridor-chip"><div class="status-dot dot-free" id="dotNorth"></div><span>North Throat (PF 1-5): <b id="txtNorth">CLEAR</b></span></div>
+    <div class="corridor-chip"><div class="status-dot dot-free" id="dotSouth"></div><span>South Throat (PF 6-12): <b id="txtSouth">CLEAR</b></span></div>
+    <div class="corridor-chip"><div class="status-dot dot-free" id="dotSuburban"></div><span>Suburban Throat (PF 13-17): <b id="txtSuburban">CLEAR</b></span></div>
+    <div class="corridor-chip"><span>Basin Bridge Yard: <b id="txtYard" style="color:var(--cyan)">0/12 rakes</b></span></div>
+    <div class="corridor-chip"><span>Rule Compliance: <b id="txtRule" style="color:var(--green)">100%</b></span></div>
   </div>
 
   <div class="board-wrap">
     <svg id="board" viewBox="0 0 1200 640" preserveAspectRatio="xMidYMid meet"></svg>
     <div class="alert-box">
-      <div class="alert-head"><span class="sq"></span> SIGNAL ALERTS — PLATFORM CONTENTION</div>
+      <div class="alert-head"><span class="sq"></span> SIGNAL ALERTS &amp; ROUTE EVENTS</div>
       <div class="alert-body" id="alertBody"><div class="alert-empty">No contention events yet.</div></div>
     </div>
   </div>
@@ -84,11 +103,13 @@
     <div class="item"><span class="swatch-line" style="background:var(--amber)"></span> Express occupied</div>
     <div class="item"><span class="swatch-line" style="background:var(--green)"></span> Suburban occupied</div>
     <div class="item"><span class="swatch-line" style="background:#2a3944"></span> Track clear</div>
-    <div class="item"><span class="swatch-line" style="background:var(--red)"></span> Contention this instant</div>
+    <div class="item"><span class="swatch-line" style="background:var(--red); border-bottom: 2px dashed #ffb000;"></span> OHE / Line Block</div>
+    <div class="item"><span class="swatch-line" style="background:var(--red)"></span> Contention / Route Conflict</div>
   </div>
+
   <div class="footnote">
     Each branch is one platform's approach + buffer stop. Signal head glows green when the platform is
-    clear, red when occupied. This models platform occupancy, not real block/interlocking signalling —
+    clear, red when occupied. This models platform occupancy, not real block/interlocking signalling  - 
     the underlying agents only decide platform allocation (see the assistant's explanation in chat for
     what the agents do and don't model).
   </div>
@@ -161,7 +182,13 @@ function render(state) {
     const sig = document.getElementById(`sig-${p.id}`);
     const trainText = document.getElementById(`train-${p.id}`);
     const isConflict = conflictNow.has(p.id);
-    if (p.occupant) {
+
+    if (p.maintenance) {
+      branch.setAttribute('class', 'branch-maint');
+      sig.setAttribute('class', 'sig maint');
+      trainText.setAttribute('class', 'train-tag cat-maint');
+      trainText.textContent = ' [OHE LINE BLOCK]';
+    } else if (p.occupant) {
       branch.setAttribute('class', `branch-occ ${catStroke(p.occupant.category)}` + (isConflict ? ' conflict-glow' : ''));
       sig.setAttribute('class', `sig busy`);
       trainText.setAttribute('class', `train-tag ${catInfo(p.occupant.category)}`);
@@ -173,19 +200,99 @@ function render(state) {
     }
   });
 
-  // alert panel: most recent conflicts (last 6), most recent first
-  const conflicts = state.events.filter(e => e.type === 'conflict').slice(-6).reverse();
-  const body = document.getElementById('alertBody');
-  if (!conflicts.length) {
-    body.innerHTML = '<div class="alert-empty">No contention events yet.</div>';
-  } else {
-    body.innerHTML = conflicts.map(c => `
-      <div class="alert-item">
-        <div><span class="pf">PF ${c.platform_label}</span> &middot; bid on <b>${c.train_label}</b></div>
-        <div class="status">STATUS: LOST BID — REASSIGNED ELSEWHERE &middot; t=${c.t}</div>
-      </div>
-    `).join('');
+  // update corridor status bar
+  if (state.throat) {
+    const t = state.t_in_episode || 0;
+    const nLocked = state.throat.throat_north >= t;
+    const sLocked = state.throat.throat_south >= t;
+    const subLocked = state.throat.throat_suburban >= t;
+
+    const dn = document.getElementById('dotNorth');
+    const tn = document.getElementById('txtNorth');
+    if (dn && tn) {
+      dn.className = 'status-dot ' + (nLocked ? 'dot-locked' : 'dot-free');
+      tn.textContent = nLocked ? 'ROUTE LOCKED' : 'CLEAR';
+      tn.style.color = nLocked ? 'var(--red)' : 'var(--green)';
+    }
+
+    const ds = document.getElementById('dotSouth');
+    const ts = document.getElementById('txtSouth');
+    if (ds && ts) {
+      ds.className = 'status-dot ' + (sLocked ? 'dot-locked' : 'dot-free');
+      ts.textContent = sLocked ? 'ROUTE LOCKED' : 'CLEAR';
+      ts.style.color = sLocked ? 'var(--red)' : 'var(--green)';
+    }
+
+    const dsub = document.getElementById('dotSuburban');
+    const tsub = document.getElementById('txtSuburban');
+    if (dsub && tsub) {
+      dsub.className = 'status-dot ' + (subLocked ? 'dot-locked' : 'dot-free');
+      tsub.textContent = subLocked ? 'ROUTE LOCKED' : 'CLEAR';
+      tsub.style.color = subLocked ? 'var(--red)' : 'var(--green)';
+    }
   }
+
+  if (state.yard) {
+    const yElem = document.getElementById('txtYard');
+    if (yElem) yElem.textContent = `${state.yard.occupancy || 0}/${state.yard.capacity || 12} rakes`;
+  }
+  if (state.kpis && state.kpis.rule_compliance_rate !== undefined) {
+    const rElem = document.getElementById('txtRule');
+    if (rElem) rElem.textContent = `${state.kpis.rule_compliance_rate}%`;
+  }
+
+  // alert panel: relevant events (last 8)
+  const alertTypes = new Set(['conflict', 'throat_conflict', 'maintenance_block', 'vip_injection', 'yard_shunt']);
+  const alerts = state.events.filter(e => alertTypes.has(e.type)).slice(-8).reverse();
+  const body = document.getElementById('alertBody');
+  if (!alerts.length) {
+    body.innerHTML = '<div class="alert-empty">No contention or route events yet.</div>';
+  } else {
+    body.innerHTML = alerts.map(c => {
+      if (c.type === 'throat_conflict') {
+        return `
+          <div class="alert-item">
+            <div><span class="pf">THROAT INTERLOCKING</span> &middot; ${escapeHtml(c.corridor)}</div>
+            <div class="status">CONFLICT: Route lock contention for PF ${escapeHtml(c.platform_label || c.platform)} &middot; t=${c.t}</div>
+          </div>
+        `;
+      }
+      if (c.type === 'maintenance_block') {
+        return `
+          <div class="alert-item">
+            <div><span class="pf">PF ${escapeHtml(c.platform_label || c.platform)}</span> &middot; OHE Line Block</div>
+            <div class="status warn">STATUS: Platform block ${escapeHtml(c.status).toUpperCase()} &middot; t=${c.t}</div>
+          </div>
+        `;
+      }
+      if (c.type === 'vip_injection') {
+        return `
+          <div class="alert-item">
+            <div><span class="pf">VIP / SPECIAL</span> &middot; ${escapeHtml(c.train_label)}</div>
+            <div class="status info">INJECTED: Priority 0 Preemption Dispatched &middot; t=${c.t}</div>
+          </div>
+        `;
+      }
+      if (c.type === 'yard_shunt') {
+        return `
+          <div class="alert-item">
+            <div><span class="pf">PF ${escapeHtml(c.platform_label)}</span> &middot; ${escapeHtml(c.train_label)}</div>
+            <div class="status info">YARD SHUNT: Transferred to Basin Bridge Pit &middot; t=${c.t}</div>
+          </div>
+        `;
+      }
+      return `
+        <div class="alert-item">
+          <div><span class="pf">PF ${escapeHtml(c.platform_label || c.platform)}</span> &middot; bid on <b>${escapeHtml(c.train_label || c.train)}</b></div>
+          <div class="status">LOST BID: Reassigned elsewhere &middot; t=${c.t}</div>
+        </div>
+      `;
+    }).join('');
+  }
+}
+
+function escapeHtml(v) {
+  return String(v || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function connect() {

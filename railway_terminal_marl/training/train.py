@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from stable_baselines3 import PPO
 
-from env import RailwayTerminusEnv, default_scenario, mgr_chennai_central_scenario
+from env import RailwayTerminusEnv, default_scenario, mgr_chennai_central_scenario, mgr_chennai_central_real_scenario, coordinate_marl_actions
 from env.multiagent_adapter import TerminusMultiAgentGymEnv, flatten_observations, split_actions
 from training.callbacks import MetricsLoggingCallback
 
@@ -30,6 +30,7 @@ EVENTS_PATH = os.path.join(LOGS_DIR, "events.json")
 SCENARIOS = {
     "default": default_scenario,
     "mgr_chennai_central": mgr_chennai_central_scenario,
+    "mgr_chennai_central_real": mgr_chennai_central_real_scenario,
 }
 
 
@@ -59,6 +60,11 @@ def train(total_timesteps: int, scenario_name: str, seed: int = 0):
     return model
 
 
+def _filter_actions(env, actions: dict) -> dict:
+    return coordinate_marl_actions(env, actions)
+
+
+
 def record_rollout(model, scenario_name: str, seed: int = 0):
     """Run one deterministic episode with the trained (shared) policy and
     dump the allocation events + summary metrics for the simulator viz."""
@@ -68,6 +74,7 @@ def record_rollout(model, scenario_name: str, seed: int = 0):
         flat_obs = flatten_observations(obs, raw_env.agents)
         action_vec, _ = model.predict(flat_obs, deterministic=True)
         actions = split_actions(action_vec, raw_env.agents)
+        actions = _filter_actions(raw_env, actions)
         obs, rewards, terms, truncs, infos = raw_env.step(actions)
 
     payload = {

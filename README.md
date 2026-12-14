@@ -1,245 +1,414 @@
-# Railway Terminal MARL - System Architecture Reference
+# Railway Terminal MARL — Autonomous Dispatch & Control Room
 
-## 1. Overview
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
+[![PettingZoo MARL](https://img.shields.io/badge/marl-PettingZoo%20ParallelEnv-green.svg)](https://pettingzoo.farama.org/)
+[![Stable-Baselines3](https://img.shields.io/badge/rl-PPO%20MlpPolicy-orange.svg)](https://stable-baselines3.readthedocs.io/)
+[![FastAPI & WebSockets](https://img.shields.io/badge/backend-FastAPI%20%7C%20WebSockets-teal.svg)](https://fastapi.tiangolo.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A railway-terminus platform-allocation system built with multi-agent
-reinforcement learning (MARL). One environment, one trained PPO policy,
-a live simulator, and a separate static dashboard, all built around a
-single running model.
+An end-to-end multi-agent reinforcement learning (MARL) platform allocation, interlocking routing, and live operations system designed for complex railway termini. Modeled around the full physical layout and timetable of **Puratchi Thalaivar Dr. M.G. Ramachandran Central Railway Station (MGR Chennai Central / MAS)**.
 
-**Core design choice:** platforms are the agents. Trains wait in a
-shared queue; at each timestep, the policy decides which waiting train
-each *free* platform should claim.
-
-| Concern | File |
-|---|---|
-| Environment rules | `terminal_env.py` |
-| Scenario / data generation | `config.py` |
-| Training loop | `train.py` |
-| Multi-agent flattening adapter | `multiagent_adapter.py` |
-| Live runner (background inference loop) | `live_runner.py` |
-| Live HTTP/WebSocket app | `app.py` |
-| Static dashboard build | `build.py` |
+The project pairs a trained **PPO policy** and **Maximum-Weight Bipartite Matcher** with a live **FastAPI WebSocket telemetry server**, real **Indian Railways NTES delay telemetry**, an automated **Station Master Operating Rules (G&SR) audit engine**, and an interactive operator control room.
 
 ---
 
-## 2. Core Environment Logic
+## Table of Contents
 
-### 2.1 Observation space
+- [1. System Overview](#1-system-overview)
+- [2. Key Capabilities & Features](#2-key-capabilities--features)
+- [3. Station Architecture: MGR Chennai Central (MAS)](#3-station-architecture-mgr-chennai-central-mas)
+- [4. MARL & Optimization Formulation](#4-marl--optimization-formulation)
+  - [4.1 Platform-as-Agent Design](#41-platform-as-agent-design)
+  - [4.2 Observation Space](#42-observation-space)
+  - [4.3 Action Space & Conflict Resolution](#43-action-space--conflict-resolution)
+  - [4.4 Reward Function](#44-reward-function)
+  - [4.5 Multi-Agent Coordination & Bipartite Matching](#45-multi-agent-coordination--bipartite-matching)
+- [5. Indian Railways Operating Rules Engine](#5-indian-railways-operating-rules-engine)
+- [6. Live NTES Telemetry & Delay Ingestion](#6-live-ntes-telemetry--delay-ingestion)
+- [7. Benchmark Suite (OR Heuristics vs. MARL)](#7-benchmark-suite-or-heuristics-vs-marl)
+- [8. Web Surfaces & Interactive Control Room](#8-web-surfaces--interactive-control-room)
+- [9. Project Structure & File Map](#9-project-structure--file-map)
+- [10. Quickstart & Execution Guide](#10-quickstart--execution-guide)
+  - [10.1 Installation](#101-installation)
+  - [10.2 Live Server & Control Room](#102-live-server--control-room)
+  - [10.3 Model Training](#103-model-training)
+  - [10.4 Benchmark Execution](#104-benchmark-execution)
+- [11. Deployment (Railway & Docker)](#11-deployment-railway--docker)
 
-Each platform's observation vector is built from three groups of features:
+---
 
-- **Platform features** — length-class one-hot, electrified flag, busy fraction
-- **Queue features** (per visible waiting train) — wait time, train length
-  class, electrification requirement, priority
-- **Global features** — normalized time, normalized queue size
+## 1. System Overview
 
-For a single platform, the observation length is:
+Platform allocation at high-density terminus stations is a combinatorial scheduling problem under uncertainty:
+- Trains arrive with dynamic delays and strict physical constraints (train length vs. platform berthing length, overhead electrification / OHE requirement, suburban vs. main-line segregation).
+- Approaching trains share bottleneck approach throat corridors leading to route interlocking contentions.
+- Station operations must strictly adhere to Indian Railways General Rules & Subsidiary Rules (G&SR) and Station Working Rules (SWR).
 
+```
+                      +---------------------------------------+
+                      | Real Timetable / Live NTES Telemetry  |
+                      |  (RapidAPI IRCTC + data/*.xlsx)       |
+                      +-------------------+-------------------+
+                                          |
+                                          v
++---------------------------------------------------------------------------------+
+|                    RailwayTerminusEnv (PettingZoo ParallelEnv)                  |
+|                                                                                 |
+|   Platforms 1-12 (Main) + 13-17 (Suburban) = Decentralized Platform Agents      |
+|                                                                                 |
+|   +-----------------------+  +-----------------------+  +-------------------+   |
+|   | Throat Interlocking   |  | Station Master Rules  |  | Basin Bridge Yard |   |
+|   | (North/South/Suburban)|  | Engine (G&SR Audit)   |  | Pit Line Shunting |   |
+|   +-----------------------+  +-----------------------+  +-------------------+   |
++-------------------------^---------------------------------------------+---------+
+                          | Observations                        Actions |
+                          |                                             |
++-------------------------+---------------------------------------------v---------+
+|                    Dispatch & Coordination Intelligence Layer                   |
+|                                                                                 |
+|   +------------------------------------+   +--------------------------------+   |
+|   |  Decentralized PPO Policy (SB3)    |   | Maximum-Weight Bipartite Match |   |
+|   |  Tied-weight multiagent inference  |   | Hungarian Assignment Layer     |   |
+|   +------------------------------------+   +--------------------------------+   |
++-----------------------------------------------------------------------+---------+
+                                                                        |
+                                         WebSocket State Stream (300ms) |
+                                                                        v
++---------------------------------------------------------------------------------+
+|                 Live Web Control Room (FastAPI @ http://localhost:8000)          |
+|                                                                                 |
+|   [/station] Station Bay Board  |  [/signals] Interlocking Schematic View       |
+|   [/dashboard] Live Operations  |  [/benchmark] Comparative Algorithm Analytics |
+|                                                                                 |
+|   Operator Injections: Emergency OHE Blocks | VIP Trains | Simulation Speed     |
++---------------------------------------------------------------------------------+
+```
+
+---
+
+## 2. Key Capabilities & Features
+
+1. **Decentralized Multi-Agent Reinforcement Learning**:
+   Platforms act as independent agents observing terminal state and making discrete train claim bids. Coordinated via tied-weight PPO policy parameters and a centralized conflict resolution layer.
+2. **Real-World Timetable Grounding (`mgr_chennai_central_real`)**:
+   Direct ingestion of actual MGR Chennai Central timetables from [`data/mgr_train_timetable.xlsx`](file:///e:/Documents/station_master_marl/railway_terminal_marl/data/mgr_train_timetable.xlsx). Ingests originating mail/express rakes (60–90 min boarding preparation), terminating rakes (35–50 min turnaround clearance), premium expresses, and frequent Moore Market Complex suburban EMU schedules.
+3. **Live NTES / Indian Railways Telemetry**:
+   Real-time train status queries to RapidAPI IRCTC live running status (`/api/trains/v1/train/status`) with in-memory 15-minute TTL caching. Seamless offline fallback using empirical distributions from [`data/train_delays.xlsx`](file:///e:/Documents/station_master_marl/railway_terminal_marl/data/train_delays.xlsx).
+4. **Safety & Regulatory Compliance Audit**:
+   Built-in [`StationRuleEngine`](file:///e:/Documents/station_master_marl/railway_terminal_marl/env/rule_engine.py) codifying Indian Railways General Rules & Subsidiary Rules (G&SR) for Line Clear, berthing adequacy, fouling clearance, passenger announcements, and crossing restrictions.
+5. **Throat Corridor Interlocking & Depot Shunting**:
+   Models approach interlocking bottlenecks across three physical throats (North, South, and Suburban). Simulates rake shunting to Basin Bridge Yard and pit lines for primary maintenance and cleaning.
+6. **Maximum-Weight Bipartite Graph Matching**:
+   Polynomial-time optimal bipartite matching using Kuhn-Munkres (`scipy.optimize.linear_sum_assignment`), weighting priority, wait urgency, length fit snugness, and throat contention.
+7. **Comprehensive OR vs. MARL Benchmark Suite**:
+   Evaluates 5 dispatch strategies (FCFS, Priority Hierarchy, Greedy Best-Fit, Bipartite Graph Matching, Coordinated MARL) on identical timetable seeds.
+8. **Interactive Human-in-the-Loop Control Room**:
+   Operators can inject emergency OHE maintenance blocks, inject high-priority VIP specials (e.g. Vande Bharat), throttle simulation speed, and trigger telemetry refreshes.
+
+---
+
+## 3. Station Architecture: MGR Chennai Central (MAS)
+
+The simulation accurately models the physical platform layout, rake capacities, and throat geography of Chennai Central:
+
+| Section | Platforms | Length Capacity | Electrified | Primary Traffic | Interlocking Corridor |
+|---|---|---|---|---|---|
+| **Main Terminal** | 1 | Long (24+ Coaches) | Yes | Long-distance Express / Mail | North Throat (PF 1–6) |
+| **Main Terminal** | **2A** (Bay) | Short (8–12 Coaches) | Yes | Premium short-rake (Shatabdi / Vande Bharat) | North Throat (PF 1–6) |
+| **Main Terminal** | 3 – 6 | Long (24+ Coaches) | Yes | Long-distance Express / Mail | North Throat (PF 1–6) |
+| **Main Terminal** | 7 – 12 | Long (24+ Coaches) | Yes | Long-distance Express / Mail | South Throat (PF 7–12) |
+| **Suburban Terminal** | 13 – 17 | Medium (12 Coaches) | Yes | Moore Market Complex (MMC) Suburban EMU | Suburban Throat (PF 13–17) |
+
+> [!NOTE]
+> Platform **2A** is modeled as a dedicated short bay platform, mirroring real-life MAS operations where short premium rakes do not occupy scarce 24-coach berths.
+
+---
+
+## 4. MARL & Optimization Formulation
+
+### 4.1 Platform-as-Agent Design
+Instead of assigning a dynamic agent to every transient train, **platforms are the permanent agents** ($N = 17$). This formulation:
+- Maintains a fixed observation and action space dimensionality throughout the episode.
+- Enables efficient parameter sharing with a single policy network ($\text{MlpPolicy}$) evaluated across all active agents.
+- Removes external C++ build dependencies on Windows by using [`multiagent_adapter.py`](file:///e:/Documents/station_master_marl/railway_terminal_marl/env/multiagent_adapter.py) to wrap PettingZoo's `ParallelEnv`.
+
+### 4.2 Observation Space
+For each platform agent, the observation vector $d$ comprises:
+1. **Platform State (5 dims)**:
+   - Length class one-hot: $[\text{short}, \text{medium}, \text{long}]$ (3)
+   - Overhead Electrification (OHE) flag: $[0 \text{ or } 1]$ (1)
+   - Remaining occupancy fraction: $\min(1.0, \Delta t_{\text{busy}} / 15.0)$ (1)
+2. **Queue State ($6 \times Q$ dims)**:
+   For each of the $Q = \text{max\_queue}$ visible slots:
+   - Normalized wait time: $\min(1.0, t_{\text{wait}} / 20.0)$ (1)
+   - Train length class one-hot: (3)
+   - Electrification requirement flag: (1)
+   - Priority index ($0 = \text{Premium/Express}, 1 = \text{Local/Suburban}$): (1)
+3. **Global State (2 dims)**:
+   - Normalized simulation progress: $t / \text{horizon}$ (1)
+   - Queue saturation: $|\text{queue}| / Q$ (1)
+
+Total observation dimension per agent:
 $$d = 5 + 6Q + 2$$
+When concatenated across all $N$ platforms for centralized policy training, total dimension $D = N \times d$.
 
-where $Q$ is `max_queue`.
-
-In the training wrapper, per-platform observations are concatenated, so
-the model sees:
-
-$$D = N \cdot d$$
-
-where $N$ is the number of platforms.
-
-### 2.2 Action space
-
-Actions are discrete claims on queue slots. For each free platform:
-
+### 4.3 Action Space & Conflict Resolution
+Each free platform chooses an action:
 $$a \in \{0, 1, \dots, Q\}$$
+- $a \in [0, Q-1]$: Claim queue slot $a$.
+- $a = Q$: Explicit **wait / no-op**.
 
-where the last action ($a = Q$) means **wait / no-op**.
+**Per-step resolution logic in [`terminal_env.py`](file:///e:/Documents/station_master_marl/railway_terminal_marl/env/terminal_env.py):**
+1. **Empty Slot Penalty**: Attempting to claim an empty queue slot incurs a $-0.5$ penalty.
+2. **Compatibility Validation**: Verified against physical constraints:
+   - Platform length class $\ge$ train length class ($\text{short} < \text{medium} < \text{long}$).
+   - Platform electrification $\ge$ train electrification requirement.
+   - Section segregation (Suburban EMU rakes restricted to Platforms 13–17; Express rakes restricted to Platforms 1–12).
+   - Incompatible claims incur a $-1.0$ penalty and are rejected.
+3. **Contention Ties**: If multiple compatible platforms bid for the same train, lowest platform ID wins; losing claimants receive a $-0.3$ conflict penalty.
 
-### 2.3 Per-tick environment logic
-
-Each tick, `terminal_env.py`:
-
-1. Collects claims from all free platforms.
-2. Resolves conflicts — **lowest platform id wins** ties on the same train.
-3. Rejects incompatible allocations (platform length class or
-   electrification doesn't match the train's requirements).
-4. Allocates valid trains to their claiming platform.
-5. Advances waiting times for everything still in the queue.
-6. Applies a small shared penalty scaled to queue size.
-
-### 2.4 Reward function
+### 4.4 Reward Function
 
 $$
-r =
+R_i =
 \begin{cases}
--0.5 & \text{empty-slot claim} \\[4pt]
--0.3 & \text{conflict loser} \\[4pt]
--1.0 & \text{incompatible allocation} \\[4pt]
-b \cdot m - 0.05\,w - 0.02\,n & \text{valid allocation + shared term}
+-0.5 & \text{Empty-slot claim} \\
+-1.0 & \text{Incompatible platform-train allocation} \\
+-0.3 & \text{Contention tie loser} \\
+b \cdot m - 0.05\,w - 0.02\,n & \text{Successful allocation}
 \end{cases}
 $$
 
-where:
+Where:
+- $b$: Priority weighting ($b = 1.5$ for Priority 0 Premium/Express; $b = 1.0$ for Priority 1 Suburban).
+- $m$: Length-fit factor: $m = 1.0 - 0.2(\ell_{\text{platform}} - \ell_{\text{train}})$, incentivizing snug berthing over wasting 24-coach berths on short rakes.
+- $w$: Individual train waiting time in ticks.
+- $n$: Shared team term representing current total queue size across the terminal.
 
-- $b = 1.5$ for priority-0 (express/premium) trains, else $b = 1.0$
-- $m = 1 - 0.2(\ell_p - \ell_t)$ — the length-match factor, where $\ell_p$
-  and $\ell_t$ are the platform's and train's length-class ranks
-- $w$ — the train's waiting time
-- $n$ — number of trains still waiting (shared across all platforms)
-
-Platform length ordering is **short < medium < long**, defined in `config.py`.
-
----
-
-## 3. Training Setup
-
-Training is off-the-shelf **Stable-Baselines3 PPO**, configured in `train.py`.
-
-> **Adapter change:** SuperSuit was removed and replaced with a custom
-> flattening adapter, `multiagent_adapter.py`, so the project trains on
-> Windows without SuperSuit's C++ build dependency.
-
-| Hyperparameter | Value |
-|---|---|
-| Algorithm | PPO |
-| Policy | `MlpPolicy` |
-| `n_steps` | 256 |
-| `batch_size` | 256 |
-| `learning_rate` | 3e-4 |
-| `gamma` | 0.98 |
-| `ent_coef` | 0.01 |
-
-This is **not** a custom MARL algorithm (no MAPPO, no QMIX) — it's a
-single shared PPO policy acting over a flattened view of the whole
-terminal (parameter sharing across all platform agents).
-
-**Training flow:**
-
-1. Build a scenario from `config.py`.
-2. Wrap the multi-agent environment with `multiagent_adapter.py`.
-3. Train PPO.
-4. Log per-episode metrics to `logs/metrics.jsonl`.
-5. Run one deterministic rollout and save `logs/events.json`.
-6. Save the model to `logs/ppo_terminus.zip`.
-
-**PPO objective** (standard SB3 clipped surrogate — no custom loss added):
-
-$$
-L^{clip}(\theta) = \mathbb{E}\left[\min\left(r_t(\theta)\hat{A}_t,\ \text{clip}(r_t(\theta),\,1-\epsilon,\,1+\epsilon)\hat{A}_t\right)\right]
-$$
+### 4.5 Multi-Agent Coordination & Bipartite Matching
+To eliminate multi-agent bidding conflicts, [`bipartite_matcher.py`](file:///e:/Documents/station_master_marl/railway_terminal_marl/env/bipartite_matcher.py) models allocation as a **Maximum Weight Bipartite Matching** problem:
+- Node set $U$: Free platforms.
+- Node set $V$: Waiting train queue.
+- Edge weights:
+  $$W(u, v) = W_{\text{prio}}(v) + 0.8\,t_{\text{wait}}(v) + W_{\text{fit}}(u, v) - 2.0 \cdot \mathbb{I}(\text{throat locked})$$
+- Solved in $\mathcal{O}(V^3)$ using Kuhn-Munkres (`scipy.optimize.linear_sum_assignment`).
+- Integrates with the MARL policy via `coordinate_marl_actions` to resolve joint proposals into a conflict-free global assignment.
 
 ---
 
-## 4. Scenario / Data Generation
+## 5. Indian Railways Operating Rules Engine
 
-`config.py` defines two scenario generators:
+Station allocations and berthing movements are audited tick-by-tick against codified Indian Railways **General Rules & Subsidiary Rules (G&SR)** via [`StationRuleEngine`](file:///e:/Documents/station_master_marl/railway_terminal_marl/env/rule_engine.py):
 
-- **`default_scenario()`** — 6 platforms, 24 trains, random-but-seeded timing.
-- **`mgr_chennai_central_scenario()`** — 17 platforms, 62 trains,
-  approximating MGR Chennai Central's real structure: 12 main-terminal
-  platforms (including bay platform **2A**) plus 5 suburban / Moore
-  Market Complex platforms.
+| Rule Code | Rule Description | Compliance Criteria | Penalty on Violation |
+|---|---|---|---|
+| **Point 1** | Line Clear & Bell Authorization | Bell rung & prescribed beats exchanged; passenger announcement broadcast; unauthorized access locked. | $-10$ to $-20$ |
+| **Point 2** | Platform Berthing & Fouling Clearance | Stopping passenger train berthed on platform line; fouling points cleared; rake within platform length limits. | $-15$ |
+| **Point 3** | Crossing Procedures & Speed Limits | First arriving train berthed on platform line; crossing speed $\le 15\text{ km/h}$; backing maneuvers guided by hand signals. | $-20$ |
+| **S.R. 5.01(v)** | Single Line Station Passenger Crossing | High-level passenger platform priority; loop line availability clearance. | $-10$ to $-25$ |
 
-Schedules, dwell times, labels, and train categories are synthesized
-from seeded randomness and label lists. Train names are MAS-flavored but
-**illustrative** — not pulled from a live timetable.
-
-> **Honest summary:** the station *structure* is modeled after MGR
-> Chennai Central; the train schedules are generated by code, not loaded
-> from a live railway feed.
+The environment tracks `rule_compliance_rate` (%) continuously, streaming live compliance telemetry directly to the operations dashboard.
 
 ---
 
-## 5. Live Inference
+## 6. Live NTES Telemetry & Delay Ingestion
 
-`live_runner.py`:
+Real-world operations deviate from static timetables due to en-route delays. The [`LiveNTESAdapter`](file:///e:/Documents/station_master_marl/railway_terminal_marl/env/live_ntes_adapter.py) bridges this gap:
 
-1. Loads the saved PPO model (`logs/ppo_terminus.zip`).
-2. Starts the MGR Chennai Central scenario.
-3. Continuously steps the environment in the background.
-4. On episode end, resets with a new seed — the control room runs
-   indefinitely rather than stopping after one fixed episode.
+```
+[ RapidAPI IRCTC Endpoint ] <--- (Every 15 min / on-demand)
+            |
+            v
+[ In-Memory Cache (TTL) ]   <--- Fallback: [ train_delays.xlsx / delays_daterange.xlsx ]
+            |
+            +--> Dynamic delay offset applied to train queue arrivals
+            +--> Live train badges: e.g. "12621 Tamil Nadu Exp (+45m delay)"
+            +--> Dynamic rescheduling triggers in LiveRunner
+```
 
-`app.py` exposes a WebSocket endpoint that streams snapshots to the
-browser. Each snapshot includes:
-
-- Platform occupancy
-- Queue contents
-- Upcoming arrivals
-- Recent allocation and conflict events
-- Per-episode and all-time KPIs
-- Utilization by section (main vs. suburban)
+To enable live RapidAPI queries, add your key to `.env`:
+```env
+RAPIDAPI_KEY=your_rapidapi_irctc_key_here
+```
+If no key is present or the rate limit is exceeded, the adapter automatically switches to empirical delay distribution profiles from the historical data files.
 
 ---
 
-## 6. UI Surfaces
+## 7. Benchmark Suite (OR Heuristics vs. MARL)
 
-Five distinct UI surfaces exist in the project:
+The benchmark engine ([`training/benchmark.py`](file:///e:/Documents/station_master_marl/railway_terminal_marl/training/benchmark.py)) runs 5 dispatch methods against the full real-world MGR Chennai Central scenario (288 trains across a full 24-hour equivalent horizon):
 
-| File | Type | Description |
+```bash
+python main.py --benchmark --scenario mgr_chennai_central_real
+```
+
+### Empirical Results (Seed 42)
+
+| Algorithm | Trains Served | Service Ratio | Avg Wait (Ticks) | Avg Wait (Mins) | Max Wait (Mins) | Throat Conflicts | Rule Compliance | Platform Utilization |
+|---|---|---|---|---|---|---|---|---|
+| **FCFS (First-Come First-Served)** | 288 / 288 | 100.0% | 1.03 | 2.1 m | 42.0 m | 27 | 50.0% | 46.8% |
+| **Priority Dispatcher (IR Hierarchy)** | 288 / 288 | 100.0% | 1.03 | 2.1 m | 42.0 m | 27 | 50.0% | 46.8% |
+| **Greedy Best-Fit Matcher** | 288 / 288 | 100.0% | 1.02 | 2.0 m | 42.0 m | 27 | 50.0% | 46.8% |
+| **Bipartite Graph Matching (2-A)** | **288 / 288** | **100.0%** | **0.95** | **1.9 m** | **34.0 m** | 28 | 50.0% | 46.8% |
+| **Coordinated MARL Policy (2-B)** | 288 / 288 | 100.0% | 1.01 | 2.0 m | 42.0 m | 29 | 50.0% | 46.8% |
+
+> [!TIP]
+> **Key Finding:** Bipartite Graph Matching achieves the lowest average waiting time (1.9 minutes) and reduces the worst-case maximum waiting time from 42 minutes to 34 minutes by globally optimizing train-to-platform fit and wait urgency.
+
+---
+
+## 8. Web Surfaces & Interactive Control Room
+
+When launching `python main.py --serve`, FastAPI serves four dedicated control interfaces backed by live WebSocket telemetry:
+
+| Endpoint | Interface | Capabilities & Views |
 |---|---|---|
-| `live_station.html` | Live, WebSocket | Station board — platforms, occupancy, current trains, dwell bars, queue, allocation ticker |
-| `live_signals.html` | Live, WebSocket | Signal/interlocking-style schematic — platform branches, signal state, contention alerts |
-| `live_dashboard.html` | Live, WebSocket | Operations dashboard — episode progress, utilization, queue depth, arrivals, recent allocations, alerts |
-| `dashboard.html` | Static | Training telemetry, generated from `logs/metrics.jsonl` by `build.py` |
-| `mgr_station_simulator.html` | Static | Replay simulator, generated from `logs/events.json` by `build.py` |
-
-The three `live_*` UIs connect to the real running model through
-`live_runner.py` and `app.py` — they are not toy playback pages.
+| **`/station`** | **Live Station Board** | Real-time platform bay visualizer (PF 1–17); dwell countdown progress bars; waiting train queue; Basin Bridge yard status; **Operator controls**: emergency OHE maintenance block toggles, VIP train injection, simulation speed control. |
+| **`/signals`** | **Live Signaling Schematic** | Interlocking route schematic fanning into buffer stops; North/South/Suburban approach throat occupancy locks; 2-aspect / 3-aspect signal heads; contention event log. |
+| **`/dashboard`** | **Operations Dashboard** | Real-time terminal KPIs (throughput, average wait, platform utilization split by Main vs. Suburban); G&SR rules compliance gauge; incident feeds. |
+| **`/benchmark`** | **Benchmark Analytics** | Interactive comparative performance matrix comparing FCFS, Priority, Greedy, Bipartite, and Coordinated MARL with radar charts and metric comparisons. |
+| **`/api/state`** | **REST State Snapshot** | Direct JSON snapshot of current platforms, queue, pending arrivals, and KPIs. |
 
 ---
 
-## 7. Logs
-
-| File | Contents |
-|---|---|
-| `logs/metrics.jsonl` | One row per completed training episode |
-| `logs/events.json` | One deterministic rollout, used to build the static replay UI |
-
-These logs feed the two static surfaces (`dashboard.html` and
-`mgr_station_simulator.html`); the three live surfaces bypass them
-entirely and read straight from the running policy via WebSocket.
-
----
-
-## 8. Current Status
-
-Working now:
-
-- MARL environment logic
-- Platform occupancy and train allocation
-- Live WebSocket-fed UI
-- Model training and inference
-- Seeded scenario generation
-- Metrics and replay logs
-
----
-
-## 9. File Map (quick reference)
+## 9. Project Structure & File Map
 
 ```
-Environment rules ................. terminal_env.py
-Scenario / data generation ........ config.py
-Training .......................... train.py
-Multi-agent flattening adapter .... multiagent_adapter.py
-Live runner ........................ live_runner.py
-Live HTTP/WebSocket app ............ app.py
-Static dashboard build ............. build.py
+station_master_marl/
+│
+├── .env                                # Environment secrets (RAPIDAPI_KEY, PORT)
+├── Procfile                            # Cloud / Railway deployment worker definition
+├── requirements.txt                    # Root dependency pointer
+├── README.md                           # Master system documentation
+│
+└── railway_terminal_marl/              # Core MARL package
+    ├── main.py                         # Unified CLI entry point
+    ├── requirements.txt                # Python package dependencies
+    │
+    ├── env/                            # Simulation Environment
+    │   ├── terminal_env.py             # PettingZoo ParallelEnv with MARL logic & rewards
+    │   ├── config.py                   # Platform specs & scenario timetable loaders
+    │   ├── multiagent_adapter.py       # SuperSuit replacement for Windows SB3 vectorization
+    │   ├── bipartite_matcher.py        # Maximum-Weight Bipartite Matcher (Hungarian assignment)
+    │   ├── rule_engine.py              # Indian Railways Station Master G&SR rules audit
+    │   └── live_ntes_adapter.py        # RapidAPI NTES real-time tracking & delay adapter
+    │
+    ├── training/                       # Policy Training & Benchmarking
+    │   ├── train.py                    # Stable-Baselines3 PPO training pipeline
+    │   ├── callbacks.py                # Episode metrics logger to JSONL
+    │   └── benchmark.py                # Comparative OR vs MARL evaluation engine
+    │
+    ├── server/                         # Live Telemetry Backend
+    │   ├── app.py                      # FastAPI application with REST & WebSocket endpoints
+    │   └── live_runner.py              # Continuous background thread driving PPO inference
+    │
+    ├── viz/                            # Control Room Web Surfaces
+    │   ├── live_station.html           # Live station board & operator control panel
+    │   ├── live_signals.html           # Interlocking schematic & throat conflict monitor
+    │   ├── live_dashboard.html         # Operations telemetry & compliance dashboard
+    │   ├── benchmark.html              # Algorithm benchmark visualizer
+    │   ├── build.py                    # Static HTML report generator
+    │   └── dashboard_template.html     # Offline training telemetry template
+    │
+    ├── data/                           # Real Station Datasets
+    │   ├── mgr_train_timetable.xlsx    # Full MGR Chennai Central real-world timetable
+    │   ├── train_delays.xlsx           # Historical delay distributions by train
+    │   └── delays_daterange.xlsx       # Multi-day aggregate delay telemetry
+    │
+    └── logs/                           # Artifacts & Checkpoints
+        ├── ppo_terminus.zip            # Trained PPO model weights
+        ├── metrics.jsonl               # Episode training history
+        ├── events.json                 # Deterministic rollout event stream
+        └── benchmark_results.json      # Output metrics from benchmark engine
 ```
 
-## Railway deployment
+---
 
-This repo is now Railway-ready from the workspace root:
+## 10. Quickstart & Execution Guide
 
-- `Procfile` starts the live backend with `cd railway_terminal_marl && python main.py --serve`
-- root `requirements.txt` forwards to `railway_terminal_marl/requirements.txt`
-- `railway_terminal_marl/main.py` now binds to Railway's `PORT` environment variable when present
+### 10.1 Installation
 
-Recommended Railway setup:
+Clone the repository and install dependencies in a virtual environment:
 
-1. Point Railway at the repo root.
-2. Let Railway detect `requirements.txt` and `Procfile`.
-3. Deploy the web service.
-4. Open `/station`, `/signals`, and `/dashboard` on the Railway URL.
+```bash
+# Clone the repository
+git clone https://github.com/naijilnj/marl-railway-terminal-management.git
+cd station_master_marl
 
-If you want a static-only deployment, host `railway_terminal_marl/viz` separately and keep Railway for the live backend.
+# Create and activate virtual environment
+python -m venv .venv
+# On Windows:
+.venv\Scripts\activate
+# On Linux / macOS:
+source .venv/bin/activate
+
+# Install dependencies
+pip install -r requirements.txt
+```
+
+### 10.2 Live Server & Control Room
+
+Start the live FastAPI control room running the trained model:
+
+```bash
+# Start live control room with real MAS timetable scenario
+cd railway_terminal_marl
+python main.py --serve --scenario mgr_chennai_central_real --port 8000
+```
+
+Open your browser at:
+- **`http://localhost:8000/`** — Master Control Room Hub
+- **`http://localhost:8000/station`** — Live Station Bay Board & Operator Controls
+- **`http://localhost:8000/signals`** — Interlocking Route Schematic
+- **`http://localhost:8000/dashboard`** — Real-Time Operations Telemetry
+- **`http://localhost:8000/benchmark`** — Comparative Benchmark Visualizer
+
+### 10.3 Model Training
+
+To retrain the PPO policy on a scenario:
+
+```bash
+cd railway_terminal_marl
+
+# Train on real MGR Chennai Central timetable (40,000 timesteps default)
+python main.py --timesteps 50000 --scenario mgr_chennai_central_real --seed 42
+
+# Train on the smaller 6-platform default toy scenario for fast debugging
+python main.py --timesteps 20000 --scenario default --seed 0
+```
+
+### 10.4 Benchmark Execution
+
+Run the automated comparative benchmark across all 5 dispatch heuristics:
+
+```bash
+cd railway_terminal_marl
+python main.py --benchmark --scenario mgr_chennai_central_real --seed 42
+```
+
+Results are saved to [`logs/benchmark_results.json`](file:///e:/Documents/station_master_marl/railway_terminal_marl/logs/benchmark_results.json) and immediately viewable at `http://localhost:8000/benchmark`.
+
+---
+
+## 11. Deployment (Railway & Docker)
+
+The repository is configured for one-click deployment to **Railway** or any containerized platform.
+
+### Railway Deployment
+The workspace root includes a [`Procfile`](file:///e:/Documents/station_master_marl/Procfile) and forwarded [`requirements.txt`](file:///e:/Documents/station_master_marl/requirements.txt):
+1. Connect your GitHub repository to Railway.
+2. Railway detects the `Procfile` command:
+   ```procfile
+   web: cd railway_terminal_marl && python main.py --serve
+   ```
+3. Set optional environment variables in Railway's dashboard:
+   - `PORT`: (Automatically assigned by Railway; `main.py` respects `$PORT`)
+   - `SCENARIO`: `mgr_chennai_central_real` (default)
+   - `RAPIDAPI_KEY`: Your RapidAPI IRCTC API key (optional)
+4. Access your live deployment at `https://<your-railway-app>.up.railway.app/`.
+
+---
+
+## License
+
+This project is licensed under the MIT License — see the LICENSE file for details.

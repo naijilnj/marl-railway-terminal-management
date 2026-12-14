@@ -1,0 +1,76 @@
+{
+  "scenario": "mgr_chennai_central_real",
+  "seed": 42,
+  "results": {
+    "FCFS (First-Come First-Served)": {
+      "trains_served": 288,
+      "total_trains": 288,
+      "service_ratio": "100.0%",
+      "avg_wait_ticks": 1.03,
+      "avg_wait_mins": 2.1,
+      "max_wait_mins": 42.0,
+      "throat_conflicts": 27,
+      "invalid_actions": 0,
+      "rule_compliance_pct": 50.0,
+      "yard_shunts": 170,
+      "platform_utilization_pct": 46.8,
+      "sim_time_sec": 0.254
+    },
+    "Priority Dispatcher (IR Hierarchy)": {
+      "trains_served": 288,
+      "total_trains": 288,
+      "service_ratio": "100.0%",
+      "avg_wait_ticks": 1.03,
+      "avg_wait_mins": 2.1,
+      "max_wait_mins": 42.0,
+      "throat_conflicts": 27,
+      "invalid_actions": 0,
+      "rule_compliance_pct": 50.0,
+      "yard_shunts": 170,
+      "platform_utilization_pct": 46.8,
+      "sim_time_sec": 0.251
+    },
+    "Greedy Best-Fit Matcher": {
+      "trains_served": 288,
+      "total_trains": 288,
+      "service_ratio": "100.0%",
+      "avg_wait_ticks": 1.02,
+      "avg_wait_mins": 2.0,
+      "max_wait_mins": 42.0,
+      "throat_conflicts": 27,
+      "invalid_actions": 0,
+      "rule_compliance_pct": 50.0,
+      "yard_shunts": 170,
+      "platform_utilization_pct": 46.8,
+      "sim_time_sec": 0.252
+    },
+    "Bipartite Graph Matching (2-A)": {
+      "trains_served": 288,
+      "total_trains": 288,
+      "service_ratio": "100.0%",
+      "avg_wait_ticks": 0.95,
+      "avg_wait_mins": 1.9,
+      "max_wait_mins": 34.0,
+      "throat_conflicts": 28,
+      "invalid_actions": 0,
+      "rule_compliance_pct": 50.0,
+      "yard_shunts": 170,
+      "platform_utilization_pct": 46.8,
+      "sim_time_sec": 0.279
+    },
+    "Coordinated MARL Policy (2-B)": {
+      "trains_served": 288,
+      "total_trains": 288,
+      "service_ratio": "100.0%",
+      "avg_wait_ticks": 1.01,
+      "avg_wait_mins": 2.0,
+      "max_wait_mins": 42.0,
+      "throat_conflicts": 29,
+      "invalid_actions": 0,
+      "rule_compliance_pct": 50.0,
+      "yard_shunts": 170,
+      "platform_utilization_pct": 46.8,
+      "sim_time_sec": 3.384
+    }
+  }
+}

@@ -17,17 +17,49 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+# Backwards compatibility: models serialized with NumPy >= 2.0 reference 'numpy._core',
+# which raises ModuleNotFoundError when loaded in NumPy 1.x environments.
+try:
+    import numpy
+    if not hasattr(numpy, "_core"):
+        import importlib
+        import importlib.util
+
+        class _NumPy2CompatFinder:
+            def find_spec(self, fullname, path, target=None):
+                if fullname.startswith("numpy._core"):
+                    alias = "numpy.core" + fullname[len("numpy._core"):]
+                    try:
+                        mod = importlib.import_module(alias)
+                        sys.modules[fullname] = mod
+                        return importlib.util.find_spec(alias)
+                    except Exception:
+                        return None
+                return None
+
+        sys.meta_path.insert(0, _NumPy2CompatFinder())
+        sys.modules["numpy._core"] = numpy.core
+        if hasattr(numpy.core, "numeric"):
+            sys.modules["numpy._core.numeric"] = numpy.core.numeric
+except Exception:
+    pass
+
 from stable_baselines3 import PPO
 
-from env import RailwayTerminusEnv, mgr_chennai_central_scenario
+from env import RailwayTerminusEnv, default_scenario, mgr_chennai_central_scenario, mgr_chennai_central_real_scenario, coordinate_marl_actions, TrainSpec
+from env.live_ntes_adapter import LiveNTESAdapter
 from env.multiagent_adapter import flatten_observations, split_actions
 
 
 class LiveRunner:
-    def __init__(self, model_path: str, steps_per_sec: float = 3.0, event_log_size: int = 40):
+    def __init__(self, model_path: str, steps_per_sec: float = 3.0, event_log_size: int = 40, scenario_name: str = "mgr_chennai_central_real"):
         self.model = PPO.load(model_path)
         self.steps_per_sec = steps_per_sec
+        self.scenario_name = scenario_name
+        self.ntes_adapter = LiveNTESAdapter()
+        self.apply_live_delays = True
         self._lock = threading.Lock()
+
         self._events = deque(maxlen=event_log_size)
         self._seed = 0
         self._current_seed = 0
@@ -59,7 +91,22 @@ class LiveRunner:
 
     def _reset_episode(self):
         self._current_seed = self._seed
-        scenario = mgr_chennai_central_scenario(seed=self._current_seed)
+        if self.scenario_name == "mgr_chennai_central_real":
+            scenario = mgr_chennai_central_real_scenario(seed=self._current_seed)
+            if self.apply_live_delays:
+                self.ntes_adapter.fetch_live_station_arrivals()
+                for tr in scenario.trains:
+                    if tr.section == "main":
+                        delay = self.ntes_adapter.get_delay_for_train(tr.label)
+                        tr.delay_mins = delay
+                        tr.scheduled_arrival += (delay // 2)
+                scenario.trains.sort(key=lambda t: t.scheduled_arrival)
+                scenario.horizon = max(tr.scheduled_arrival + tr.dwell_time for tr in scenario.trains) + 30
+        elif self.scenario_name == "default":
+            scenario = default_scenario(seed=self._current_seed)
+        else:
+            scenario = mgr_chennai_central_scenario(seed=self._current_seed)
+
         self._seed += 1
         self._episode_index = self._episodes_completed + 1
         self._env = RailwayTerminusEnv(scenario=scenario)
@@ -76,11 +123,15 @@ class LiveRunner:
             elapsed = time.time() - start
             time.sleep(max(0.0, (1.0 / self.steps_per_sec) - elapsed))
 
+    def _filter_actions(self, env, actions: dict) -> dict:
+        return coordinate_marl_actions(env, actions)
+
     def _step(self):
         env = self._env
         flat_obs = flatten_observations(self._obs, env.agents)
         action_vec, _ = self.model.predict(flat_obs, deterministic=True)
         actions = split_actions(action_vec, env.agents)
+        actions = self._filter_actions(env, actions)
         prev_events_len = len(env.events)
         obs, rewards, terms, truncs, infos = env.step(actions)
         self._obs = obs
@@ -164,34 +215,42 @@ class LiveRunner:
                     "id": p.id, "label": p.label, "section": p.section,
                     "length_class": p.length_class, "electrified": p.electrified,
                     "ready_at": self._env.platform_ready_at.get(f"platform_{p.id}", 0),
+                    "maintenance": (f"platform_{p.id}" in env.maintenance_blocks),
                     "occupied": bool(occ),
                     "occupant": None if not occ else {
                         "train_label": occ["train_label"], "category": occ["category"],
                         "remaining": max(0, occ["end_t"] - env.t), "dwell": occ["dwell"],
                         "wait": occ["wait"],
                         "priority": occ["priority"],
+                        "delay_mins": occ.get("delay_mins", 0),
                     },
+
                 })
 
             queue = [{
                 "train_id": row["spec"].id,
                 "train_label": row["spec"].label,
                 "category": row["spec"].category,
+                "section": row["spec"].section,
                 "wait": row["wait"],
                 "length_class": row["spec"].length_class,
                 "priority": row["spec"].priority,
                 "electrified_required": row["spec"].electrified_required,
+                "delay_mins": getattr(row["spec"], "delay_mins", 0),
             } for row in env.queue]
 
             next_arrivals = [{
                 "train_id": spec.id,
                 "train_label": spec.label,
                 "category": spec.category,
+                "section": spec.section,
                 "arrival_in": max(0, spec.scheduled_arrival - env.t),
                 "scheduled_arrival": spec.scheduled_arrival,
                 "length_class": spec.length_class,
                 "priority": spec.priority,
-            } for spec in env.trains_pending[:6]]
+                "delay_mins": getattr(spec, "delay_mins", 0),
+            } for spec in env.trains_pending[:8]]
+
 
             recent_allocations = [ev for ev in env.events if ev["type"] == "allocate"][-8:]
             recent_conflicts = [ev for ev in env.events if ev["type"] == "conflict"][-8:]
@@ -206,6 +265,8 @@ class LiveRunner:
             all_time_served = self._cumulative_served + self._episode_served
             all_time_wait = self._cumulative_wait + self._episode_wait_total
             all_time_avg_wait = (all_time_wait / all_time_served) if all_time_served else 0.0
+            total_rules = env.rule_compliance_count + env.rule_violation_count
+            rule_rate = round(100.0 * env.rule_compliance_count / max(1, total_rules), 1)
 
             return {
                 "tick": self._tick,
@@ -227,14 +288,35 @@ class LiveRunner:
                     "all_time_conflicts": self._cumulative_conflicts + self._episode_conflicts,
                     "episode_invalid": env.invalid_actions,
                     "all_time_invalid": self._cumulative_invalid + env.invalid_actions,
+                    "throat_conflicts": env.throat_conflicts,
+                    "rule_compliance_rate": rule_rate,
+                    "rule_violations": list(env.rule_violations)[-5:],
+                    "yard_occupancy": len(env.yard_rakes),
+                    "yard_shunts": env.yard_shunts_completed,
                     "episodes_completed": self._episodes_completed,
                     "waiting_now": len(env.queue),
                 },
+                "yard": {
+                    "capacity": 12,
+                    "occupancy": len(env.yard_rakes),
+                    "rakes": list(env.yard_rakes)[-8:],
+                    "shunts_completed": env.yard_shunts_completed,
+                },
+                "interlocking": {
+                    "corridors": {
+                        "North (PF 1-6)": "LOCKED" if env.throat_locked_until.get("throat_north", -1) >= env.t else "CLEAR",
+                        "South (PF 7-12)": "LOCKED" if env.throat_locked_until.get("throat_south", -1) >= env.t else "CLEAR",
+                        "Suburban (PF 13-17)": "LOCKED" if env.throat_locked_until.get("throat_suburban", -1) >= env.t else "CLEAR",
+                    },
+                    "throat_conflicts": env.throat_conflicts,
+                },
+                "maintenance_blocks": [int(a.split("_")[1]) for a in env.maintenance_blocks],
                 "utilization": {
                     "overall": round(overall_util, 3),
                     "main": round(main_util, 3),
                     "suburban": round(suburban_util, 3),
                 },
+                "telemetry": self.ntes_adapter.get_telemetry_status(),
                 "system": {
                     "running": self._running,
                     "steps_per_sec": self.steps_per_sec,
@@ -243,3 +325,42 @@ class LiveRunner:
                     "episode_index": self._episode_index,
                 },
             }
+
+    def set_telemetry_api_key(self, api_key: str):
+        with self._lock:
+            self.ntes_adapter.set_api_key(api_key)
+            self.ntes_adapter.fetch_live_station_arrivals(force_refresh=True)
+
+    def refresh_telemetry(self):
+        with self._lock:
+            self.ntes_adapter.fetch_live_station_arrivals(force_refresh=True)
+
+    def get_telemetry_status(self) -> dict:
+        with self._lock:
+            return self.ntes_adapter.get_telemetry_status()
+
+    def set_maintenance_block(self, platform_id: int, enabled: bool):
+        with self._lock:
+            if self._env:
+                self._env.set_maintenance_block(platform_id, enabled)
+
+    def inject_train(self, label: str = "VIP Special", category: str = "Premium", priority: int = 0, length_class: str = "short", dwell: int = 25, section: str = "main"):
+        with self._lock:
+            if self._env:
+                spec = TrainSpec(
+                    id=9000 + len(self._env.events),
+                    scheduled_arrival=self._env.t,
+                    dwell_time=dwell,
+                    length_class=length_class,
+                    electrified_required=True,
+                    priority=priority,
+                    label=label,
+                    category=category,
+                    section=section
+                )
+                self._env.inject_train(spec)
+
+    def set_speed(self, steps_per_sec: float):
+        with self._lock:
+            self.steps_per_sec = max(0.5, min(20.0, float(steps_per_sec)))
+

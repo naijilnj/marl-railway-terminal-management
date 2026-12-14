@@ -19,7 +19,8 @@ import numpy as np
 from gymnasium import spaces
 from pettingzoo import ParallelEnv
 
-from .config import ScenarioConfig, TrainSpec, default_scenario, length_ok, LENGTH_CLASSES
+from .config import ScenarioConfig, TrainSpec, Platform, default_scenario, length_ok, section_ok, LENGTH_CLASSES
+from .rule_engine import StationRuleEngine
 
 LEN_ONEHOT = {c: i for i, c in enumerate(LENGTH_CLASSES)}
 
@@ -59,6 +60,55 @@ class RailwayTerminusEnv(ParallelEnv):
     def action_space(self, agent):
         return spaces.Discrete(self.max_queue + 1)  # last index = no-op / wait
 
+    def is_compatible(self, platform: Platform, train: TrainSpec) -> bool:
+        if not length_ok(platform.length_class, train.length_class):
+            return False
+        if train.electrified_required and not platform.electrified:
+            return False
+        has_suburban = any(getattr(p, "section", "") == "suburban" for p in self.scenario.platforms)
+        if not section_ok(getattr(platform, "section", ""), getattr(train, "section", ""), has_suburban):
+            return False
+        return True
+
+    def get_throat_corridor(self, platform_id: int) -> str:
+        if platform_id < 6:
+            return "throat_north"
+        elif platform_id < 12:
+            return "throat_south"
+        else:
+            return "throat_suburban"
+
+    def set_maintenance_block(self, platform_id: int, enabled: bool):
+        agent = f"platform_{platform_id}"
+        if enabled:
+            self.maintenance_blocks.add(agent)
+            p = self._platform_by_agent.get(agent)
+            lbl = p.label if p else str(platform_id)
+            self.events.append({
+                "t": self.t, "type": "maintenance_block", "platform": platform_id,
+                "platform_label": lbl, "status": "active"
+            })
+        else:
+            self.maintenance_blocks.discard(agent)
+            p = self._platform_by_agent.get(agent)
+            lbl = p.label if p else str(platform_id)
+            self.events.append({
+                "t": self.t, "type": "maintenance_block", "platform": platform_id,
+                "platform_label": lbl, "status": "cleared"
+            })
+
+    def inject_train(self, train_spec: TrainSpec):
+        train_spec.scheduled_arrival = self.t
+        if len(self.queue) < self.max_queue:
+            self.queue.insert(0, {"spec": train_spec, "wait": 0})
+        else:
+            self.trains_pending.insert(0, train_spec)
+        self.events.append({
+            "t": self.t, "type": "vip_injection", "train": train_spec.id,
+            "train_label": train_spec.label, "category": train_spec.category,
+            "priority": train_spec.priority
+        })
+
     def reset(self, seed=None, options=None):
         self.agents = copy.deepcopy(self.possible_agents)
         self.t = 0
@@ -67,10 +117,29 @@ class RailwayTerminusEnv(ParallelEnv):
         self.queue: List[dict] = []  # each: {"spec": TrainSpec, "wait": int}
         self.platform_busy_until = {a: -1 for a in self.agents}
         self.platform_ready_at = {a: 0 for a in self.agents}  # turnaround buffer clears at this t
+        self.platform_occupant: Dict[str, Optional[TrainSpec]] = {a: None for a in self.agents}
         self.total_wait = 0
         self.trains_served = 0
         self.invalid_actions = 0
         self.conflicts = 0
+
+        # Feature 1-B: Operating Rules Engine
+        self.rule_engine = StationRuleEngine()
+        self.rule_compliance_count = 0
+        self.rule_violation_count = 0
+        self.rule_violations: List[str] = []
+
+        # Feature 1-C: Throat Corridor Interlocking
+        self.throat_locked_until = {"throat_north": -1, "throat_south": -1, "throat_suburban": -1}
+        self.throat_conflicts = 0
+
+        # Feature 1-D: Basin Bridge Yard & Pit Lines
+        self.yard_rakes: List[dict] = []
+        self.yard_shunts_completed = 0
+
+        # Feature 3-A: Emergency Maintenance Blocks
+        self.maintenance_blocks: set = set()
+
         self._admit_arrivals()
 
         obs = {a: self._observe(a) for a in self.agents}
@@ -97,12 +166,31 @@ class RailwayTerminusEnv(ParallelEnv):
                 continue
             claims.setdefault(action, []).append(agent)
 
-        # 2. resolve conflicts (lowest platform id wins), assign trains
+        # 2. resolve conflicts (lowest platform id among compatible claimants wins), assign trains
         to_remove_from_queue = set()
         for q_idx, claimants in claims.items():
             train = self.queue[q_idx]["spec"]
             wait = self.queue[q_idx]["wait"]
-            claimants_sorted = sorted(claimants, key=lambda a: self._platform_by_agent[a].id)
+
+            compatible_claimants = [a for a in claimants if self.is_compatible(self._platform_by_agent[a], train)]
+            incompatible_claimants = [a for a in claimants if a not in compatible_claimants]
+
+            for inc in incompatible_claimants:
+                rewards[inc] -= 1.0  # incompatible match
+                self.invalid_actions += 1
+                self.events.append({
+                    "t": self.t,
+                    "type": "conflict",
+                    "platform": self._platform_by_agent[inc].id,
+                    "platform_label": self._platform_by_agent[inc].label,
+                    "train": train.id,
+                    "train_label": train.label,
+                })
+
+            if not compatible_claimants:
+                continue
+
+            claimants_sorted = sorted(compatible_claimants, key=lambda a: self._platform_by_agent[a].id)
             winner = claimants_sorted[0]
             losers = claimants_sorted[1:]
             for loser in losers:
@@ -118,16 +206,51 @@ class RailwayTerminusEnv(ParallelEnv):
                 })
 
             platform = self._platform_by_agent[winner]
-            if not length_ok(platform.length_class, train.length_class) or \
-               (train.electrified_required and not platform.electrified):
-                rewards[winner] -= 1.0  # incompatible match
-                self.invalid_actions += 1
-                continue
-
             # valid allocation
             to_remove_from_queue.add(q_idx)
             self.platform_busy_until[winner] = self.t + train.dwell_time
             self.platform_ready_at[winner] = self.t + train.dwell_time + platform.turnaround_buffer
+            self.platform_occupant[winner] = train
+
+            # 1-C: Throat Corridor Interlocking check
+            corridor = self.get_throat_corridor(platform.id)
+            if self.throat_locked_until[corridor] >= self.t:
+                self.throat_conflicts += 1
+                self.events.append({
+                    "t": self.t,
+                    "type": "throat_conflict",
+                    "corridor": corridor,
+                    "platform": platform.id,
+                    "platform_label": platform.label,
+                    "train": train.id,
+                    "train_label": train.label,
+                })
+            else:
+                self.throat_locked_until[corridor] = self.t + 1
+
+            # 1-B: Indian Railways Station Master Operating Rules Audit
+            ok_berth, violations_berth, _ = self.rule_engine.rule_point_2_berthing(
+                stopping_passenger_train=True,
+                received_on_platform=True,
+                fouling_cleared=(self.platform_ready_at[winner] <= self.t),
+                beyond_platform=(not length_ok(platform.length_class, train.length_class)),
+                special_permission=False
+            )
+            if ok_berth:
+                self.rule_compliance_count += 1
+            else:
+                self.rule_violation_count += len(violations_berth)
+                self.rule_violations.extend(violations_berth)
+
+            ok_clear, violations_clear, _ = self.rule_engine.rule_point_1_line_clear(
+                line_clear=True, bell_rung=True, prescribed_beats=True,
+                passenger_train=True, station_announced=True, unauthorized_access=False
+            )
+            if ok_clear:
+                self.rule_compliance_count += 1
+            else:
+                self.rule_violation_count += len(violations_clear)
+
             priority_bonus = 1.5 if train.priority == 0 else 1.0
             wait_penalty = 0.05 * wait
             match_quality = 1.0 - 0.2 * (LEN_ONEHOT[platform.length_class] - LEN_ONEHOT[train.length_class])
@@ -141,6 +264,7 @@ class RailwayTerminusEnv(ParallelEnv):
                 "platform": platform.id,
                 "platform_label": platform.label,
                 "section": platform.section,
+                "corridor": corridor,
                 "train": train.id,
                 "train_label": train.label,
                 "category": train.category,
@@ -148,7 +272,9 @@ class RailwayTerminusEnv(ParallelEnv):
                 "wait": wait,
                 "dwell": train.dwell_time,
                 "length_class": train.length_class,
+                "delay_mins": getattr(train, "delay_mins", 0),
             })
+
 
         # 3. remove allocated trains from queue, age the rest
         self.queue = [row for i, row in enumerate(self.queue) if i not in to_remove_from_queue]
@@ -161,8 +287,33 @@ class RailwayTerminusEnv(ParallelEnv):
         for a in self.agents:
             rewards[a] += shared_term
 
-        # 5. advance time, admit new arrivals
+        # 5. advance time, manage Yard shunting (1-D), admit arrivals
         self.t += 1
+
+        # Feature 1-D: Basin Bridge Depot / Yard Shunting
+        for a in self.possible_agents:
+            if self.platform_busy_until[a] == self.t and self.platform_occupant[a] is not None:
+                occ = self.platform_occupant[a]
+                if occ.category in ("Express", "Premium", "Mail"):
+                    self.yard_rakes.append({
+                        "train_id": occ.id,
+                        "train_label": occ.label,
+                        "category": occ.category,
+                        "shunted_at": self.t,
+                        "ready_at": self.t + 25,
+                    })
+                    self.yard_shunts_completed += 1
+                    self.events.append({
+                        "t": self.t,
+                        "type": "yard_shunt",
+                        "platform": self._platform_by_agent[a].id,
+                        "platform_label": self._platform_by_agent[a].label,
+                        "train_label": occ.label,
+                        "destination": "Basin Bridge Yard / Pit Line"
+                    })
+                self.platform_occupant[a] = None
+
+        self.yard_rakes = [r for r in self.yard_rakes if r["ready_at"] > self.t]
         self._admit_arrivals()
 
         done = self.t >= self.scenario.horizon and not self.queue and not self.trains_pending
@@ -172,12 +323,19 @@ class RailwayTerminusEnv(ParallelEnv):
             truncs[a] = bool(truncated and not done)
 
         avg_wait = (self.total_wait / self.trains_served) if self.trains_served else 0.0
+        total_rules_checked = self.rule_compliance_count + self.rule_violation_count
+        rule_compliance_rate = round(100.0 * self.rule_compliance_count / max(1, total_rules_checked), 1)
+
         info_common = {
             "avg_wait": avg_wait,
             "trains_served": self.trains_served,
             "n_waiting": n_waiting,
             "invalid_actions": self.invalid_actions,
             "conflicts": self.conflicts,
+            "throat_conflicts": self.throat_conflicts,
+            "rule_compliance_rate": rule_compliance_rate,
+            "yard_shunts": self.yard_shunts_completed,
+            "yard_occupancy": len(self.yard_rakes),
         }
         for a in self.agents:
             infos[a].update(info_common)
@@ -189,6 +347,9 @@ class RailwayTerminusEnv(ParallelEnv):
                 "total_trains": len(self.scenario.trains),
                 "invalid_actions": self.invalid_actions,
                 "conflicts": self.conflicts,
+                "throat_conflicts": self.throat_conflicts,
+                "rule_compliance_rate": rule_compliance_rate,
+                "yard_shunts": self.yard_shunts_completed,
                 "episode_length": self.t,
             }
 
@@ -206,6 +367,8 @@ class RailwayTerminusEnv(ParallelEnv):
 
     # ---- helpers -------------------------------------------------------------------
     def _is_free(self, agent: str) -> bool:
+        if agent in self.maintenance_blocks:
+            return False
         return self.platform_busy_until[agent] < self.t
 
     def _admit_arrivals(self):

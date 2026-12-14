@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>MGR Chennai Central — Live Dashboard</title>
+<title>MGR Chennai Central - Live Dashboard</title>
 <style>
   :root {
     --bg: #071018;
@@ -113,7 +113,7 @@
   <div class="topbar">
     <div>
       <div class="eyebrow">MAS · Southern Railway · MARL operations</div>
-      <h1>MGR CHENNAI CENTRAL — LIVE DASHBOARD</h1>
+      <h1>MGR CHENNAI CENTRAL - LIVE DASHBOARD</h1>
       <div class="subtitle">This view tracks the running PPO policy, live platform allocation, queue depth, utilization, and upcoming arrivals from the same env powering the station and signal boards.</div>
     </div>
     <div class="live-badge"><div class="live-dot" id="liveDot"></div><span id="liveLabel">CONNECTING</span></div>
@@ -132,6 +132,14 @@
     <div class="tile info"><div class="label">Utilization</div><div class="value" id="utilization">0%</div><div class="sub" id="utilMeta">main 0% · suburban 0%</div></div>
     <div class="tile"><div class="label">Model</div><div class="value" id="speed">3.0</div><div class="sub" id="runMeta">live steps / sec</div></div>
   </div>
+
+  <div class="hero">
+    <div class="tile warn"><div class="label">Throat Interlocking</div><div class="value" id="throatConf">00</div><div class="sub" id="throatMeta">route conflicts</div></div>
+    <div class="tile good"><div class="label">IR Rules Compliance</div><div class="value" id="ruleRate">100%</div><div class="sub" id="ruleMeta">Station Master G&amp;SR</div></div>
+    <div class="tile info"><div class="label">Basin Bridge Yard</div><div class="value" id="yardOcc">0/12</div><div class="sub" id="yardMeta">0 shunts completed</div></div>
+    <div class="tile info"><div class="label">Approach Status</div><div class="value" id="corridorStatus" style="font-size:16px; margin-top:4px;">N:CLR · S:CLR</div><div class="sub">interlocking routes</div></div>
+  </div>
+
 
   <div class="progress-card">
     <div class="progress-top">
@@ -222,6 +230,15 @@ function renderPlatformList(node, platforms) {
     return;
   }
   node.innerHTML = platforms.map(p => {
+    if (p.maintenance) {
+      return `
+        <div class="platform-card" style="border-color: rgba(229,72,77,0.6); background: #160a0d;">
+          <div class="pf"><div class="num" style="color:var(--red);">${escapeHtml(p.label)}</div><div class="meta">${escapeHtml(p.length_class)}</div></div>
+          <div class="status"><div class="name" style="color:var(--red);">UNDER OHE MAINTENANCE BLOCK</div><div class="sub">Line isolated · berthing prohibited</div></div>
+          <div class="signal busy" style="background:var(--red); box-shadow:0 0 6px var(--red);"></div>
+        </div>
+      `;
+    }
     const occupant = p.occupant;
     if (!occupant) {
       return `
@@ -278,6 +295,21 @@ function render(state) {
   document.getElementById('speed').textContent = Number(system.steps_per_sec ?? 0).toFixed(1);
   document.getElementById('runMeta').textContent = `live steps / sec · episode ${system.episode_index ?? 0}`;
   document.getElementById('runState').textContent = system.running ? 'running' : 'stopped';
+
+  document.getElementById('throatConf').textContent = String(kpis.throat_conflicts ?? 0).padStart(2, '0');
+  document.getElementById('throatMeta').textContent = `${kpis.throat_conflicts ?? 0} route locks`;
+  document.getElementById('ruleRate').textContent = `${kpis.rule_compliance_rate ?? 100}%`;
+  document.getElementById('yardOcc').textContent = `${kpis.yard_occupancy ?? 0}/12`;
+  document.getElementById('yardMeta').textContent = `${kpis.yard_shunts ?? 0} shunts completed`;
+
+  if (state.throat) {
+    const t = state.t_in_episode || 0;
+    const nL = state.throat.throat_north >= t ? 'LK' : 'CLR';
+    const sL = state.throat.throat_south >= t ? 'LK' : 'CLR';
+    const subL = state.throat.throat_suburban >= t ? 'LK' : 'CLR';
+    document.getElementById('corridorStatus').textContent = `N:${nL} · S:${sL} · SUB:${subL}`;
+  }
+
   document.getElementById('platformChip').textContent = `${(state.platforms || []).length} platforms`;
   document.getElementById('queueChip').textContent = `${(state.queue || []).length} queued`;
   document.getElementById('allocationChip').textContent = `${(state.recent_allocations || []).length} events`;
@@ -296,10 +328,11 @@ function render(state) {
     'Queue is empty.',
     (row) => {
       const cat = catClass(row.category);
+      const dPill = (row.delay_mins && row.delay_mins > 0) ? ` · <b style="color:var(--gold);">+${escapeHtml(row.delay_mins)}m delay</b>` : '';
       return `
         <div class="list-item">
           <div class="primary ${cat.text}">${escapeHtml(row.train_label)}</div>
-          <div class="secondary">${escapeHtml(row.category)} · wait ${escapeHtml(row.wait)} · ${escapeHtml(row.length_class)} · priority ${escapeHtml(row.priority)}${row.electrified_required ? ' · electrified' : ''}</div>
+          <div class="secondary">${escapeHtml(row.category)} · wait ${escapeHtml(row.wait)} · ${escapeHtml(row.length_class)} · priority ${escapeHtml(row.priority)}${dPill}${row.electrified_required ? ' · electrified' : ''}</div>
         </div>
       `;
     }
@@ -311,14 +344,16 @@ function render(state) {
     'No future arrivals queued.',
     (row) => {
       const cat = catClass(row.category);
+      const dPill = (row.delay_mins && row.delay_mins > 0) ? ` · <b style="color:var(--gold);">+${escapeHtml(row.delay_mins)}m delay</b>` : '';
       return `
         <div class="list-item">
           <div class="primary ${cat.text}">${escapeHtml(row.train_label)}</div>
-          <div class="secondary">arrives in ${escapeHtml(row.arrival_in)} · at t=${escapeHtml(row.scheduled_arrival)} · ${escapeHtml(row.length_class)} · priority ${escapeHtml(row.priority)}</div>
+          <div class="secondary">arrives in ${escapeHtml(row.arrival_in)} · at t=${escapeHtml(row.scheduled_arrival)} · ${escapeHtml(row.length_class)} · priority ${escapeHtml(row.priority)}${dPill}</div>
         </div>
       `;
     }
   );
+
 
   renderList(
     document.getElementById('allocationList'),
@@ -333,19 +368,50 @@ function render(state) {
     `
   );
 
+  const alertEvents = (state.events || []).filter(e => ['conflict', 'throat_conflict', 'maintenance_block', 'vip_injection'].includes(e.type)).slice(-6).reverse();
   renderList(
     document.getElementById('alertList'),
-    state.recent_conflicts || [],
-    'No contention alerts.',
-    (ev) => `
-      <div class="event-item">
-        <div class="kind">conflict · t=${escapeHtml(ev.t)}</div>
-        <div class="line warn">PF ${escapeHtml(ev.platform_label)} lost bid on ${escapeHtml(ev.train_label)}</div>
-        <div class="line">highest priority claimant won; allocator resolved the platform contest</div>
-      </div>
-    `
+    alertEvents,
+    'No active alerts.',
+    (ev) => {
+      if (ev.type === 'throat_conflict') {
+        return `
+          <div class="event-item">
+            <div class="kind">throat route lock · t=${escapeHtml(ev.t)}</div>
+            <div class="line warn">${escapeHtml(ev.corridor)} locked for PF ${escapeHtml(ev.platform_label || ev.platform)}</div>
+            <div class="line">interlocking route clearance contention detected</div>
+          </div>
+        `;
+      }
+      if (ev.type === 'maintenance_block') {
+        return `
+          <div class="event-item">
+            <div class="kind">ohe maintenance block · t=${escapeHtml(ev.t)}</div>
+            <div class="line warn">PF ${escapeHtml(ev.platform_label || ev.platform)} status: ${escapeHtml(ev.status).toUpperCase()}</div>
+            <div class="line">traffic dynamically rerouted around blocked platform</div>
+          </div>
+        `;
+      }
+      if (ev.type === 'vip_injection') {
+        return `
+          <div class="event-item">
+            <div class="kind">vip injection · t=${escapeHtml(ev.t)}</div>
+            <div class="line good">${escapeHtml(ev.train_label)} (Priority 0)</div>
+            <div class="line">unscheduled special injected with preemption flag</div>
+          </div>
+        `;
+      }
+      return `
+        <div class="event-item">
+          <div class="kind">bid conflict · t=${escapeHtml(ev.t)}</div>
+          <div class="line warn">PF ${escapeHtml(ev.platform_label)} lost bid on ${escapeHtml(ev.train_label)}</div>
+          <div class="line">highest priority claimant won; allocator resolved contest</div>
+        </div>
+      `;
+    }
   );
 }
+
 
 function connect() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';

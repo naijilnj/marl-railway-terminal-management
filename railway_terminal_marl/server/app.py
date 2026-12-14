@@ -18,8 +18,10 @@ import json
 import os
 import sys
 
+from typing import Optional
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
+
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -37,7 +39,8 @@ runner: LiveRunner = None
 @app.on_event("startup")
 def _startup():
         global runner
-        runner = LiveRunner(model_path=MODEL_PATH, steps_per_sec=3.0)
+        scenario_name = os.environ.get("SCENARIO", "mgr_chennai_central_real")
+        runner = LiveRunner(model_path=MODEL_PATH, steps_per_sec=3.0, scenario_name=scenario_name)
         runner.start()
 
 
@@ -47,9 +50,70 @@ def _shutdown():
                 runner.stop()
 
 
+from pydantic import BaseModel
+
+class MaintenanceRequest(BaseModel):
+    platform_id: int
+    enabled: bool
+
+class InjectTrainRequest(BaseModel):
+    label: str = "VIP Vande Bharat Special"
+    category: str = "Premium"
+    priority: int = 0
+    length_class: str = "short"
+    dwell: int = 25
+    section: str = "main"
+
+class SpeedRequest(BaseModel):
+    steps_per_sec: float
+
 @app.get("/api/state")
 def get_state():
         return runner.snapshot()
+
+@app.post("/api/control/maintenance")
+def set_maintenance(req: MaintenanceRequest):
+        if runner is not None:
+                runner.set_maintenance_block(req.platform_id, req.enabled)
+                return {"status": "ok", "platform_id": req.platform_id, "maintenance": req.enabled}
+        return {"status": "error", "message": "runner not active"}
+
+@app.post("/api/control/inject_train")
+def inject_train_endpoint(req: InjectTrainRequest):
+        if runner is not None:
+                runner.inject_train(
+                        label=req.label,
+                        category=req.category,
+                        priority=req.priority,
+                        length_class=req.length_class,
+                        dwell=req.dwell,
+                        section=req.section
+                )
+                return {"status": "ok", "injected": req.label}
+@app.post("/api/control/speed")
+def set_speed_endpoint(req: SpeedRequest):
+        if runner is not None:
+                runner.set_speed(req.steps_per_sec)
+                return {"status": "ok", "steps_per_sec": req.steps_per_sec}
+        return {"status": "error", "message": "runner not active"}
+
+class TelemetryConfigRequest(BaseModel):
+    force_refresh: bool = False
+
+@app.get("/api/telemetry/status")
+def get_telemetry():
+	if runner is not None:
+		return runner.get_telemetry_status()
+	return {"status": "error", "message": "runner not active"}
+
+@app.post("/api/telemetry/config")
+@app.post("/api/telemetry/refresh")
+def refresh_telemetry(req: TelemetryConfigRequest):
+	if runner is not None:
+		runner.refresh_telemetry()
+		return {"status": "ok", "telemetry": runner.get_telemetry_status()}
+	return {"status": "error", "message": "runner not active"}
+
 
 
 @app.websocket("/ws")
@@ -119,6 +183,11 @@ def index():
                         <div class="desc">System status, utilization, queue depth, recent allocations, and upcoming arrivals for the running episode.</div>
                         <div class="meta">Open /dashboard</div>
                     </a>
+                    <a class="card" href="/benchmark">
+                        <h2>Algorithm Benchmark</h2>
+                        <div class="desc">Comparative performance matrix: FCFS vs Priority vs Greedy vs Bipartite Graph Matching vs Coordinated MARL on real timetables.</div>
+                        <div class="meta">Open /benchmark</div>
+                    </a>
                     <a class="card" href="/api/state">
                         <h2>Raw State Snapshot</h2>
                         <div class="desc">Direct JSON for integrations, debugging, or building additional views against the same live program.</div>
@@ -146,6 +215,21 @@ def dashboard_page():
         return _load_viz("live_dashboard.html")
 
 
+@app.get("/benchmark", response_class=HTMLResponse)
+def benchmark_page():
+        return _load_viz("benchmark.html")
+
+
+@app.get("/api/benchmark")
+def get_benchmark():
+        bench_file = os.path.join(ROOT, "logs", "benchmark_results.json")
+        if os.path.exists(bench_file):
+                with open(bench_file, "r", encoding="utf-8") as f:
+                        return json.load(f)
+        return {"error": "Benchmark results not yet generated. Run python main.py --benchmark"}
+
+
 if __name__ == "__main__":
         import uvicorn
         uvicorn.run(app, host="0.0.0.0", port=8000)
+
