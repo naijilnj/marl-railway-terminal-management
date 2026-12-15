@@ -16,6 +16,7 @@ EVAL_DIR = os.path.join(ROOT, "experiments", "evaluation")
 ABL_DIR = os.path.join(ROOT, "experiments", "ablation")
 IMP_DIR = os.path.join(ROOT, "experiments", "mappo_improved")
 OLD_DIR = os.path.join(ROOT, "experiments", "ppo_multiseed")
+V3_DIR = os.path.join(ROOT, "experiments", "mappo_v3")
 PLOT_DIR = os.path.join(ROOT, "experiments", "reports", "plots")
 
 plt.rcParams.update({
@@ -44,8 +45,30 @@ def savefig(fig, name):
 def main():
     overall = load_csv(os.path.join(EVAL_DIR, "summary_overall.csv"))
     by_prof = load_csv(os.path.join(EVAL_DIR, "summary_by_profile.csv"))
+    v3_rows = load_csv(os.path.join(V3_DIR, "results_30seed_v3.csv"))
     abl = load_csv(os.path.join(ABL_DIR, "ablation_summary.csv"))
     old_sum = load_csv(os.path.join(OLD_DIR, "algorithm_summary.csv"))
+
+    # Aggregate MAPPO v3 rows into overall & per-profile maps
+    def agg(rows, keys):
+        g = defaultdict(list)
+        for r in rows:
+            g[tuple(r[k] for k in keys)].append(r)
+        res = {}
+        for k, grows in g.items():
+            rec = {}
+            for m in ("service_completion_percentage", "avg_wait", "conflicts", "invalid_actions", "platform_utilization"):
+                vals = [float(x[m]) for x in grows]
+                mean = float(np.mean(vals))
+                sd = float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0
+                ci = 1.96 * sd / np.sqrt(len(vals)) if len(vals) > 1 else 0.0
+                rec[f"{m}_mean"] = mean
+                rec[f"{m}_ci95_high"] = mean + ci
+            res[k] = rec
+        return res
+
+    v3_overall = agg(v3_rows, ("algorithm", "coordination"))
+    v3_by_prof = agg(v3_rows, ("algorithm", "coordination", "test_profile"))
 
     order = [
         ("matching", "matching", "Matching"),
@@ -54,10 +77,11 @@ def main():
         ("priority_first", "lowest_id", "Priority-First"),
         ("mappo_original", "lowest_id", "MAPPO (Orig)"),
         ("concurrent_ippo", "lowest_id", "Concurrent IPPO"),
-        ("mappo_improved", "lowest_id", "MAPPO-Imp (Dec.)"),
-        ("mappo_improved", "coordinated", "MAPPO-Imp (Coord.)"),
+        ("mappo_v3", "lowest_id", "MAPPO v3 (Dec.)"),
+        ("mappo_v3", "coordinated", "MAPPO v3 (Coord.)"),
     ]
     omap = {(r["algorithm"], r["coordination"]): r for r in overall}
+    omap.update(v3_overall)
 
     # 1. Overall performance comparison (Service % & Avg Wait)
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.5))
@@ -87,12 +111,13 @@ def main():
     # 2 & 3. Service completion & Waiting time by scenario
     profiles = ["low_traffic", "moderate_traffic", "high_traffic", "peak_hour", "platform_disruption", "extreme_stress"]
     pmap = {(r["algorithm"], r["coordination"], r["test_profile"]): r for r in by_prof}
+    pmap.update(v3_by_prof)
     sel = [
         ("matching", "matching", "Matching"),
         ("best_fit", "lowest_id", "Best-Fit"),
         ("mappo_original", "lowest_id", "MAPPO (Orig)"),
         ("concurrent_ippo", "lowest_id", "Concurrent IPPO"),
-        ("mappo_improved", "coordinated", "MAPPO-Imp (Coord.)"),
+        ("mappo_v3", "coordinated", "MAPPO v3 (Coord.)"),
     ]
     px = np.arange(len(profiles))
     width = 0.16
@@ -137,14 +162,14 @@ def main():
     old_by_alg = defaultdict(list)
     for r in old_sum:
         old_by_alg[(r["algorithm"], r["coordination"])].append(float(r["invalid_actions_mean"]))
-    inv_labels = ["Cent. PPO\n(lowest_id)", "Cent. PPO\n(coord.)", "Naive IPPO\n(unmasked)", "Concurrent IPPO\n(masked)", "MAPPO Orig\n(masked)", "MAPPO Imp\n(masked)"]
+    inv_labels = ["Cent. PPO\n(lowest_id)", "Cent. PPO\n(coord.)", "Naive IPPO\n(unmasked)", "Concurrent IPPO\n(masked)", "MAPPO Orig\n(masked)", "MAPPO v3\n(masked)"]
     inv_vals = [
         np.mean(old_by_alg[("centralized_ppo", "lowest_id")]),
         np.mean(old_by_alg[("centralized_ppo", "coordinated")]),
         np.mean(old_by_alg[("independent_ppo", "lowest_id")]),
         float(omap[("concurrent_ippo", "lowest_id")]["invalid_actions_mean"]),
         float(omap[("mappo_original", "lowest_id")]["invalid_actions_mean"]),
-        float(omap[("mappo_improved", "lowest_id")]["invalid_actions_mean"]),
+        float(omap[("mappo_v3", "lowest_id")]["invalid_actions_mean"]),
     ]
     fig5, ax = plt.subplots(figsize=(9, 4.2))
     ax.bar(np.arange(len(inv_labels)), inv_vals, color=["#cb181d", "#fb6a4a", "#fcae91", "#31a354", "#31a354", "#006d2c"])
@@ -167,10 +192,10 @@ def main():
     ax.grid(axis="y", alpha=0.3)
     savefig(fig6, "06_platform_utilization_comparison.png")
 
-    # 7 & 8. Training reward & convergence curves from improved MAPPO
+    # 7 & 8. Training reward & convergence curves from MAPPO v3
     seed_logs = []
     for s in (11, 22, 33, 44, 55):
-        p = os.path.join(IMP_DIR, f"seed_{s}", "training.jsonl")
+        p = os.path.join(V3_DIR, f"seed_{s}", "training.jsonl")
         if os.path.exists(p):
             with open(p, encoding="utf-8") as f:
                 seed_logs.append((s, [json.loads(line) for line in f if line.strip()]))
@@ -182,7 +207,7 @@ def main():
         ax.plot(steps, rew, label=f"Seed {s}", alpha=0.85)
     ax.set_xlabel("Training Timesteps")
     ax.set_ylabel("Episode Total Reward (10-ep MA)")
-    ax.set_title("Improved MAPPO Training Reward Curves (moderate_traffic)")
+    ax.set_title("MAPPO v3 Training Reward Curves (Mixed Traffic Profiles)")
     ax.legend()
     ax.grid(alpha=0.3)
     savefig(fig7, "07_training_reward_curves.png")

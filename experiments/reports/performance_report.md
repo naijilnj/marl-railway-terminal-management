@@ -74,7 +74,26 @@ Testing the Phase 7 hypothesis (`mixed_factory` over `moderate_traffic`, `high_t
 
 ---
 
-## 5. Visualizations
+## 5. Multi-Seed MGR Chennai Central (MAS) Real-Timetable Benchmark (`10` Seeds × `288` Trains)
+
+Evaluated across `10` seeds (`42`–`51`) on both the nominal real MAS timetable (`mgr_chennai_central_real`) and the disrupted MAS scenario (`mgr_chennai_central_disrupted`: 3 OHE closures + stochastic Express delays) in [mas_multiseed_summary.csv](file:///e:/Documents/station_master_marl/experiments/evaluation/mas_multiseed_summary.csv):
+
+| Scenario | Method | Served | Avg Wait (min) | Max Wait (min) | Throat Conflicts | Rule Comp. |
+|---|---|---:|---:|---:|---:|---:|
+| **MAS Nominal** | **Bipartite Matching (2-A)** | 100.0% | **4.80 ± 0.00** | **52.0** | 27.0 ± 0.00 | 100.0% |
+| **MAS Nominal** | **Greedy Best-Fit** | 100.0% | 6.80 ± 0.00 | 54.0 | 24.0 ± 0.00 | 100.0% |
+| **MAS Nominal** | **FCFS / Priority-First** | 100.0% | 6.90 ± 0.00 | 54.0 | 24.0 ± 0.00 | 100.0% |
+| **MAS Nominal** | **Coordinated PPO (2-B)** | 100.0% | 6.90 ± 0.00 | 56.0 | 26.0 ± 0.00 | 100.0% |
+| **MAS Nominal** | **MAPPO v3 (Zero-Shot Coord.)** | 100.0% | 6.90 ± 0.00 | 136.0 | **23.0 ± 0.00** | 100.0% |
+| **MAS Disrupted** | **Bipartite Matching (2-A)** | 100.0% | **6.41 ± 0.52** | **61.0** | 26.8 ± 5.98 | 100.0% |
+| **MAS Disrupted** | **Greedy Best-Fit** | 100.0% | 8.35 ± 0.48 | 67.4 | 25.5 ± 5.60 | 100.0% |
+| **MAS Disrupted** | **FCFS / Priority-First** | 100.0% | 8.41 ± 0.56 | 62.8 | 25.7 ± 5.56 | 100.0% |
+| **MAS Disrupted** | **MAPPO v3 (Zero-Shot Coord.)** | 100.0% | 8.47 ± 0.71 | 172.4 | 22.4 ± 4.50 | 100.0% |
+| **MAS Disrupted** | **Coordinated PPO (2-B)** | 100.0% | 8.54 ± 0.68 | 73.4 | **22.0 ± 2.79** | 100.0% |
+
+---
+
+## 6. Visualizations
 All 10 plots are saved in [experiments/reports/plots/](file:///e:/Documents/station_master_marl/experiments/reports/plots/):
 1. `01_algorithm_performance_comparison.png`
 2. `02_service_completion_by_scenario.png`
