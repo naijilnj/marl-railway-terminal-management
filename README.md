@@ -8,12 +8,13 @@
 
 An end-to-end multi-agent reinforcement learning (MARL) platform allocation, interlocking routing, and live operations system designed for complex railway termini. Modeled around the full physical layout and timetable of **Puratchi Thalaivar Dr. M.G. Ramachandran Central Railway Station (MGR Chennai Central / MAS)**.
 
-The project pairs a trained **PPO policy** and **Maximum-Weight Bipartite Matcher** with a live **FastAPI WebSocket telemetry server**, real **Indian Railways NTES delay telemetry**, an automated **Station Master Operating Rules (G&SR) audit engine**, and an interactive operator control room.
+The project pairs a trained **PPO policy** and **Maximum-Weight Bipartite Matcher** with a live **FastAPI WebSocket telemetry server**, NTES-style telemetry ingestion, a simplified research **G&SR audit engine**, and an interactive operator control room. Live delays and rule predicates are research inputs and are not safety-certified.
 
 ---
 
 ## Table of Contents
 
+- [Research Statement](RESEARCH.md)
 - [1. System Overview](#1-system-overview)
 - [2. Key Capabilities & Features](#2-key-capabilities--features)
 - [3. Station Architecture: MGR Chennai Central (MAS)](#3-station-architecture-mgr-chennai-central-mas)
@@ -198,6 +199,12 @@ To eliminate multi-agent bidding conflicts, [`bipartite_matcher.py`](file:///e:/
 
 ## 5. Indian Railways Operating Rules Engine
 
+> [!CAUTION]
+> The implemented rule predicates are a **simplified research proxy**, not an
+> authoritative G&SR/SWR implementation or a safety-certified interlocking
+> system. The repository's compliance percentage measures scenario predicates
+> only. It must not be presented as operational regulatory compliance.
+
 Station allocations and berthing movements are audited tick-by-tick against codified Indian Railways **General Rules & Subsidiary Rules (G&SR)** via [`StationRuleEngine`](file:///e:/Documents/station_master_marl/railway_terminal_marl/env/rule_engine.py):
 
 | Rule Code | Rule Description | Compliance Criteria | Penalty on Violation |
@@ -212,6 +219,13 @@ The environment tracks `rule_compliance_rate` (%) continuously, streaming live c
 ---
 
 ## 6. Live NTES Telemetry & Delay Ingestion
+
+> [!CAUTION]
+> RapidAPI and historical Excel data are research telemetry sources, not
+> independently validated operational feeds. The adapter reports live,
+> historical, and fallback provenance through `/api/telemetry/status`.
+> Failed or missing live lookups must not be interpreted as confirmed on-time
+> or low-delay arrivals.
 
 Real-world operations deviate from static timetables due to en-route delays. The [`LiveNTESAdapter`](file:///e:/Documents/station_master_marl/railway_terminal_marl/env/live_ntes_adapter.py) bridges this gap:
 
@@ -235,6 +249,69 @@ If no key is present or the rate limit is exceeded, the adapter automatically sw
 ---
 
 ## 7. Benchmark Suite (OR Heuristics vs. MARL)
+
+### Reproducible research evaluation
+
+The multiseed runner produces convergence curves, uncertainty summaries,
+statistical tests, and coordination ablations with each experiment:
+
+```bash
+python -m railway_terminal_marl.training.experiments \
+  --scenario moderate_traffic \
+  --test-episodes 10 \
+  --validation-episodes 10 \
+  --timesteps 50000 \
+  --include-other-architectures
+```
+
+Outputs include:
+
+- `convergence_summary.csv`: reward and waiting-time convergence by training seed.
+- `statistical_tests.csv`: paired candidate-versus-matching comparisons using
+  Wilcoxon signed-rank tests with paired-t fallback, Holm correction, and
+  Cohen's dz effect sizes.
+- `ablation_summary.csv`: centralized-PPO coordination ablations and matching
+  baselines with bootstrap 95% confidence intervals.
+- `regret_summary.csv`: candidate waiting-time regret relative to matching.
+- `uncertainty_wait.png`, `uncertainty_completion.png`,
+  `uncertainty_infeasible.png`, `uncertainty_fairness.png`, and
+  `uncertainty_delay.png`: bootstrap uncertainty plots for held-out test runs.
+- `external_validation.json/csv`: bundled MAS timetable/delay file integrity and
+  parseability checks. This is format/source validation, not operational
+  environment validation.
+- `algorithm_summary.csv`: FCFS, priority-first, best-fit, shortest-dwell,
+  matching, centralized PPO, independent PPO, and MAPPO summaries.
+
+All paired comparisons use the same held-out profile and evaluation seed.
+Reported differences are not standalone claims of superiority; results should
+be interpreted with the confidence interval, effect size, and corrected
+p-value together.
+
+The default protocol uses 40 training seeds, 10 validation seeds, and 10 test
+seeds with disjoint ranges. Its ablations cover action masking, matching
+coordination, disruption handling, full/reduced/platform-only observations,
+and throughput versus waiting-time reward components. Strong optimization
+baselines include maximum-weight matching, a lookahead matching controller,
+and a MILP-style exact assignment baseline.
+
+### Reproducibility manifest
+
+Every multiseed run writes `reproducibility.json` with:
+
+- Git revision and dirty-worktree state
+- Exact installed Python/package versions
+- Requested device, CUDA/Python platform, CPU count, processor, and architecture
+- Training and test seeds
+- Centralized-PPO, independent-PPO, and MAPPO budgets
+- Held-out profile/evaluation-seed separation
+- Coordination methods and deterministic evaluation policy
+- Baselines and explicit research-only limitations
+
+Each seed folder also records `config.json`, `scenario.json`, `metadata.json`,
+training JSONL, evaluation JSON/JSONL, and the model checkpoint. Runtime
+durations are recorded per seed. Install from the committed `uv.lock`/project
+metadata and preserve both the Git revision and generated manifest when citing
+the experiment.
 
 The benchmark engine ([`training/benchmark.py`](file:///e:/Documents/station_master_marl/railway_terminal_marl/training/benchmark.py)) runs 5 dispatch methods against the full real-world MGR Chennai Central scenario (288 trains across a full 24-hour equivalent horizon):
 

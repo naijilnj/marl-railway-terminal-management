@@ -18,6 +18,9 @@ ALGORITHMS = (
     "fcfs",
     "priority_first",
     "best_fit",
+    "shortest_dwell",
+    "lookahead_matching",
+    "milp_assignment",
     "centralized_ppo",
     "independent_ppo",
     "mappo",
@@ -64,6 +67,10 @@ def evaluate_episode(
     independent_models=None,
     coordination: str = "lowest_id",
     evaluation_seed: Optional[int] = None,
+    action_masks: bool = True,
+    ignore_disruptions: bool = False,
+    observation_variant: str = "full",
+    reward_mode: str = "full",
 ) -> dict:
     if algorithm not in ALGORITHMS:
         raise ValueError(f"Unknown algorithm: {algorithm}")
@@ -73,6 +80,10 @@ def evaluate_episode(
         scenario=scenario,
         seed=evaluation_seed or 0,
         coordination=coordination,
+        action_masks=action_masks,
+        ignore_disruptions=ignore_disruptions,
+        observation_variant=observation_variant,
+        reward_mode=reward_mode,
     )
     env.reset(seed=evaluation_seed)
     started = time.perf_counter()

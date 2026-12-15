@@ -75,6 +75,10 @@ def train_mappo(
     rollout_steps: int = 256,
     update_epochs: int = 4,
     minibatch_size: int = 64,
+    action_masks: bool = True,
+    ignore_disruptions: bool = False,
+    observation_variant: str = "full",
+    reward_mode: str = "full",
 ):
     if total_timesteps <= 0 or rollout_steps <= 0:
         raise ValueError("timesteps and rollout_steps must be positive")
@@ -84,7 +88,14 @@ def train_mappo(
     device_obj = torch.device(device if device != "auto" else "cuda" if torch.cuda.is_available() else "cpu")
 
     scenario = scenario_factory(seed)
-    env = RailwayTerminusEnv(scenario=scenario, seed=seed)
+    env = RailwayTerminusEnv(
+        scenario=scenario,
+        seed=seed,
+        action_masks=action_masks,
+        ignore_disruptions=ignore_disruptions,
+        observation_variant=observation_variant,
+        reward_mode=reward_mode,
+    )
     observations, _ = env.reset(seed=seed)
     agents = [f"platform_{platform_id}" for platform_id in platform_ids]
     local_dim = env.observation_space(agents[0]).shape[0] + 1  # +1 normalized platform ID
@@ -153,6 +164,10 @@ def train_mappo(
                 env = RailwayTerminusEnv(
                     scenario=scenario_factory(reset_seed),
                     seed=reset_seed,
+                    action_masks=action_masks,
+                    ignore_disruptions=ignore_disruptions,
+                    observation_variant=observation_variant,
+                    reward_mode=reward_mode,
                 )
                 observations, _ = env.reset(seed=reset_seed)
             else:

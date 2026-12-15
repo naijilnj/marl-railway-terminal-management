@@ -188,6 +188,11 @@ def index():
                         <div class="desc">Comparative performance matrix: FCFS vs Priority vs Greedy vs Bipartite Graph Matching vs Coordinated MARL on real timetables.</div>
                         <div class="meta">Open /benchmark</div>
                     </a>
+                    <a class="card" href="/research">
+                        <h2>Research Statement</h2>
+                        <div class="desc">Hypothesis, contribution, methodology, statistical protocol, ablations, and publication limitations for the platform.</div>
+                        <div class="meta">Open /research</div>
+                    </a>
                     <a class="card" href="/api/state">
                         <h2>Raw State Snapshot</h2>
                         <div class="desc">Direct JSON for integrations, debugging, or building additional views against the same live program.</div>
@@ -218,6 +223,11 @@ def dashboard_page():
 @app.get("/benchmark", response_class=HTMLResponse)
 def benchmark_page():
         return _load_viz("benchmark.html")
+
+
+@app.get("/research", response_class=HTMLResponse)
+def research_page():
+        return _load_viz("research.html")
 
 
 @app.get("/api/benchmark")

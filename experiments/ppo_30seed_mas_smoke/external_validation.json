@@ -1,0 +1,91 @@
+{
+  "status": "PASS",
+  "scope": "data-integrity-and-format-validation",
+  "operational_validation": false,
+  "independent_external_validation_required": true,
+  "indian_railway_consideration": {
+    "station_code": "MAS",
+    "station_name": "MGR Chennai Central",
+    "required_platform_layout_check": "12 main (including 2A bay) plus 5 suburban/MMC platforms",
+    "platform_segmentation": "main trains restricted to main platforms; suburban EMUs restricted to MMC platforms",
+    "safety_disclaimer": "Bundled rules, timetable, and live data are research proxies and not authoritative Indian Railways dispatch instructions."
+  },
+  "source_claim": "Bundled files are used as historical/anonymized or public-data inputs when independently supplied and identified by the repository owner.",
+  "timetable": {
+    "path": "D:\\MARL railway\\marl-railway-terminal-management\\railway_terminal_marl\\data\\mgr_train_timetable.xlsx",
+    "sha256": "cdc5ad56d33f888cffde52dd3d9b44dee0b029e6d27f36daec256a114c61d9bb",
+    "records": 170
+  },
+  "delays": {
+    "path": "D:\\MARL railway\\marl-railway-terminal-management\\railway_terminal_marl\\data\\train_delays.xlsx",
+    "sha256": "83c25a994fa2304f751904c6258285a12d8cc121da5b8443490346048103eb3b",
+    "records": 50
+  },
+  "checks": [
+    {
+      "check": "timetable_required_columns",
+      "passed": true,
+      "detail": "required: Train Number, Train Name, Source Station, Dest. Station, Arrival, Depart."
+    },
+    {
+      "check": "timetable_train_numbers",
+      "passed": true,
+      "detail": "170/170 rows have 4\u20135 digit train numbers"
+    },
+    {
+      "check": "timetable_mas_reference",
+      "passed": true,
+      "detail": "158/170 rows reference MAS/Chennai Central (minimum coverage 90%)"
+    },
+    {
+      "check": "timetable_day_fraction_times",
+      "passed": true,
+      "detail": "170/170 rows have valid arrival/departure values"
+    },
+    {
+      "check": "timetable_unique_train_numbers",
+      "passed": true,
+      "detail": "170 rows, 170 unique identifiers"
+    },
+    {
+      "check": "timetable_archive_readable",
+      "passed": true,
+      "detail": "170 data rows"
+    },
+    {
+      "check": "timetable_has_train_names",
+      "passed": true,
+      "detail": "170 named rows"
+    },
+    {
+      "check": "delay_archive_readable",
+      "passed": true,
+      "detail": "50 data rows"
+    },
+    {
+      "check": "delay_required_columns",
+      "passed": true,
+      "detail": "required: Train No, Train Name, Avg. Delay"
+    },
+    {
+      "check": "delay_train_numbers",
+      "passed": true,
+      "detail": "50/50 rows have valid train identifiers"
+    },
+    {
+      "check": "delay_duration_format",
+      "passed": true,
+      "detail": "50/50 rows parse as hour/minute durations"
+    },
+    {
+      "check": "mas_platform_layout",
+      "passed": true,
+      "detail": "17 platforms: 12 main, 5 suburban, 1 short-bay/short-rake platform"
+    },
+    {
+      "check": "mas_main_suburban_separation",
+      "passed": true,
+      "detail": "generated MAS scenario has explicit main/suburban platform sections"
+    }
+  ]
+}

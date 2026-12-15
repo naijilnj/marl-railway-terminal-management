@@ -83,7 +83,11 @@ def calc_time_diff_minutes(sch_time: str, act_time: str) -> int:
 
 class LiveNTESAdapter:
     """
-    Hybrid Live NTES / Indian Railways Telemetry Engine.
+    Research telemetry adapter for live NTES-style feeds.
+
+    This adapter is not an authoritative delay or dispatch system. API
+    availability, parsing correctness, and historical distributions require
+    independent validation before operational use.
     """
 
     def __init__(self, api_key: Optional[str] = None, cache_ttl_sec: int = 900):
@@ -94,6 +98,8 @@ class LiveNTESAdapter:
         self._last_fetch_time: float = 0.0
         self._historical_delays: Dict[str, int] = {}
         self._mode = "offline_historical"
+        self._live_query_failures = 0
+        self._live_query_successes = 0
         self._load_historical_delays()
 
     def set_api_key(self, key: str):
@@ -214,8 +220,10 @@ class LiveNTESAdapter:
                     self._cache[t_no] = result
                     self._mode = "rapidapi_live"
                     self._last_fetch_time = now
+                    self._live_query_successes += 1
                     return result
             except Exception as e:
+                self._live_query_failures += 1
                 pass
 
         return None
@@ -306,15 +314,28 @@ class LiveNTESAdapter:
         # Sample active trains
         live_samples = [v for v in self._cache.values() if v.get("source") == "RapidAPI Live Telemetry"]
         display_samples = live_samples[:4] if live_samples else list(self._cache.values())[:4]
+        historical_count = len([
+            value for value in self._cache.values()
+            if value.get("source") == "Historical NTES Logs"
+        ])
+        historical_count = max(historical_count, len(self._historical_delays))
 
         return {
             "mode": self._mode,
             "station_code": self.station_code,
             "has_api_key": bool(self.api_key),
-            "masked_key": f"{self.api_key[:6]}...{self.api_key[-4:]}" if self.api_key else "None",
             "last_updated": last_str,
             "tracked_trains_count": len(self._cache),
             "live_trains_count": len(live_samples),
+            "historical_trains_count": historical_count,
+            "live_query_successes": self._live_query_successes,
+            "live_query_failures": self._live_query_failures,
             "avg_delay_mins": avg_delay,
             "sample_delays": display_samples,
+            "reliability": {
+                "live_feed_validated": False,
+                "historical_data_validated": False,
+                "operational_use_approved": False,
+                "source_note": "RapidAPI/historical fallback values are research telemetry, not a certified delay source.",
+            },
         }
