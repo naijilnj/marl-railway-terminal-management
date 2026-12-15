@@ -42,12 +42,16 @@ class RailwayTerminusEnv(ParallelEnv):
         scenario: Optional[ScenarioConfig] = None,
         seed: int = 0,
         coordination: str = "lowest_id",
+        reward_mode: str = "baseline",
     ):
         if coordination not in {"lowest_id", "random", "coordinated", "matching"}:
             raise ValueError(f"Unknown coordination method: {coordination}")
+        if reward_mode not in {"baseline", "shaped_v2"}:
+            raise ValueError(f"Unknown reward_mode: {reward_mode}")
         self.scenario = scenario or default_scenario(seed=seed)
         self.seed = seed
         self.coordination = coordination
+        self.reward_mode = reward_mode
         self.possible_agents = [f"platform_{p.id}" for p in self.scenario.platforms]
         self._platform_by_agent = {f"platform_{p.id}": p for p in self.scenario.platforms}
         self.max_queue = self.scenario.max_queue
@@ -201,6 +205,8 @@ class RailwayTerminusEnv(ParallelEnv):
             train.priority == 0 and not train.cancelled for train in self.scenario.trains
         )
         self.priority_trains_served = 0
+        self._step_diverted = 0
+        self._step_stranded = 0
 
         self._admit_arrivals()
 
@@ -213,6 +219,8 @@ class RailwayTerminusEnv(ParallelEnv):
         terms = {a: False for a in self.agents}
         truncs = {a: False for a in self.agents}
         infos = {a: {} for a in self.agents}
+        self._step_diverted = 0
+        self._step_stranded = 0
         self._admit_arrivals()
 
         claims: Dict[int, List[str]] = {}
@@ -351,9 +359,13 @@ class RailwayTerminusEnv(ParallelEnv):
             else:
                 self.rule_violation_count += len(violations_clear)
             priority_bonus = 1.5 if train.priority == 0 else 1.0
-            wait_penalty = 0.05 * wait
             match_quality = 1.0 - 0.2 * (LEN_ONEHOT[platform.length_class] - LEN_ONEHOT[train.length_class])
-            rewards[winner] += priority_bonus * match_quality - wait_penalty
+            if self.reward_mode == "shaped_v2":
+                wait_penalty = min(0.8, 0.03 * wait)
+                rewards[winner] += 1.0 + priority_bonus * match_quality - wait_penalty
+            else:
+                wait_penalty = 0.05 * wait
+                rewards[winner] += priority_bonus * match_quality - wait_penalty
             self.total_wait += wait
             self.wait_times.append(wait)
             self.trains_served += 1
@@ -387,7 +399,11 @@ class RailwayTerminusEnv(ParallelEnv):
         self.max_queue_length = max(self.max_queue_length, len(self.queue))
 
         n_waiting = len(self.queue)
-        shared_term = -0.02 * n_waiting
+        if self.reward_mode == "shaped_v2":
+            n_agents = max(1, len(self.agents))
+            shared_term = -0.05 * (n_waiting / max(1, self.max_queue)) - (2.0 * self._step_diverted) / n_agents
+        else:
+            shared_term = -0.02 * n_waiting
         for a in self.agents:
             rewards[a] += shared_term
         self.total_reward += sum(rewards.values())
@@ -425,6 +441,11 @@ class RailwayTerminusEnv(ParallelEnv):
         truncated = self.t >= self.scenario.horizon
         if truncated and not done:
             self._mark_unserved_trains()
+            if self.reward_mode == "shaped_v2" and self._step_stranded > 0:
+                strand_pen = -(2.5 * self._step_stranded) / max(1, len(self.agents))
+                for a in self.agents:
+                    rewards[a] += strand_pen
+                self.total_reward += strand_pen * len(self.agents)
 
         for a in self.agents:
             terms[a] = bool(done)
@@ -579,6 +600,7 @@ class RailwayTerminusEnv(ParallelEnv):
             train = row["spec"]
             if self.train_states[train.id] == "waiting":
                 self.train_states[train.id] = "stranded"
+                self._step_stranded += 1
                 self.events.append({
                     "t": self.t,
                     "type": "stranded",
@@ -589,6 +611,7 @@ class RailwayTerminusEnv(ParallelEnv):
         for train in self.trains_pending:
             if self.train_states[train.id] == "scheduled":
                 self.train_states[train.id] = "stranded"
+                self._step_stranded += 1
                 self.events.append({
                     "t": self.t,
                     "type": "stranded",
@@ -690,6 +713,7 @@ class RailwayTerminusEnv(ParallelEnv):
                 })
             else:
                 self.train_states[spec.id] = "diverted"
+                self._step_diverted += 1
                 self.events.append({
                     "t": self.t,
                     "type": "diverted",

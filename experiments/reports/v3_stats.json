@@ -1,0 +1,110 @@
+[
+  {
+    "comparison": "mappo_v3(lowest_id) vs matching(matching)",
+    "metric": "avg_wait",
+    "mean_v3": 13.869055640645254,
+    "mean_base": 18.720040176218234,
+    "diff": -4.850984535572977,
+    "cohens_dz": -0.7135555651396588,
+    "wilcoxon_p": 1.8046021434016483e-14
+  },
+  {
+    "comparison": "mappo_v3(lowest_id) vs matching(matching)",
+    "metric": "service_completion_percentage",
+    "mean_v3": 75.35785403528112,
+    "mean_base": 75.9848562318061,
+    "diff": -0.6270021965249749,
+    "cohens_dz": -0.36488978306537506,
+    "wilcoxon_p": 1.012698016878603e-07
+  },
+  {
+    "comparison": "mappo_v3(coordinated) vs matching(matching)",
+    "metric": "avg_wait",
+    "mean_v3": 13.712389733554488,
+    "mean_base": 18.720040176218234,
+    "diff": -5.007650442663743,
+    "cohens_dz": -0.7227511260731183,
+    "wilcoxon_p": 9.538656718678421e-15
+  },
+  {
+    "comparison": "mappo_v3(coordinated) vs matching(matching)",
+    "metric": "service_completion_percentage",
+    "mean_v3": 75.35587272827678,
+    "mean_base": 75.9848562318061,
+    "diff": -0.6289835035293194,
+    "cohens_dz": -0.38756764553775547,
+    "wilcoxon_p": 6.074600786656368e-08
+  },
+  {
+    "comparison": "mappo_v3(lowest_id) vs best_fit(lowest_id)",
+    "metric": "avg_wait",
+    "mean_v3": 13.869055640645254,
+    "mean_base": 19.13373700387477,
+    "diff": -5.264681363229517,
+    "cohens_dz": -0.8203557790209512,
+    "wilcoxon_p": 4.764599928019717e-17
+  },
+  {
+    "comparison": "mappo_v3(lowest_id) vs best_fit(lowest_id)",
+    "metric": "service_completion_percentage",
+    "mean_v3": 75.35785403528112,
+    "mean_base": 76.13336098048676,
+    "diff": -0.7755069452056357,
+    "cohens_dz": -0.5138318582604223,
+    "wilcoxon_p": 1.3476878655651758e-10
+  },
+  {
+    "comparison": "mappo_v3(coordinated) vs best_fit(lowest_id)",
+    "metric": "avg_wait",
+    "mean_v3": 13.712389733554488,
+    "mean_base": 19.13373700387477,
+    "diff": -5.421347270320284,
+    "cohens_dz": -0.8285004991180147,
+    "wilcoxon_p": 3.034765308207115e-17
+  },
+  {
+    "comparison": "mappo_v3(coordinated) vs best_fit(lowest_id)",
+    "metric": "service_completion_percentage",
+    "mean_v3": 75.35587272827678,
+    "mean_base": 76.13336098048676,
+    "diff": -0.7774882522099802,
+    "cohens_dz": -0.5549025175201555,
+    "wilcoxon_p": 4.616585888922696e-12
+  },
+  {
+    "comparison": "mappo_v3(lowest_id) vs mappo_original(lowest_id)",
+    "metric": "avg_wait",
+    "mean_v3": 13.869055640645254,
+    "mean_base": 19.49048267203989,
+    "diff": -5.621427031394632,
+    "cohens_dz": -0.9530828070058166,
+    "wilcoxon_p": 7.45067330598572e-20
+  },
+  {
+    "comparison": "mappo_v3(lowest_id) vs mappo_original(lowest_id)",
+    "metric": "service_completion_percentage",
+    "mean_v3": 75.35785403528112,
+    "mean_base": 75.31221078146297,
+    "diff": 0.045643253818172705,
+    "cohens_dz": 0.035901801995324126,
+    "wilcoxon_p": 0.5055260591914212
+  },
+  {
+    "comparison": "mappo_v3(coordinated) vs mappo_original(lowest_id)",
+    "metric": "avg_wait",
+    "mean_v3": 13.712389733554488,
+    "mean_base": 19.49048267203989,
+    "diff": -5.778092938485397,
+    "cohens_dz": -0.9564519810821973,
+    "wilcoxon_p": 4.508375464890404e-20
+  },
+  {
+    "comparison": "mappo_v3(coordinated) vs mappo_original(lowest_id)",
+    "metric": "service_completion_percentage",
+    "mean_v3": 75.35587272827678,
+    "mean_base": 75.31221078146297,
+    "diff": 0.043661946813828165,
+    "cohens_dz": 0.038381246142498056,
+    "wilcoxon_p": 0.4296785456000488
+  }
+]
