@@ -1,0 +1,14 @@
+check,passed,detail
+timetable_required_columns,True,"required: Train Number, Train Name, Source Station, Dest. Station, Arrival, Depart."
+timetable_train_numbers,True,170/170 rows have 4–5 digit train numbers
+timetable_mas_reference,True,158/170 rows reference MAS/Chennai Central (minimum coverage 90%)
+timetable_day_fraction_times,True,170/170 rows have valid arrival/departure values
+timetable_unique_train_numbers,True,"170 rows, 170 unique identifiers"
+timetable_archive_readable,True,170 data rows
+timetable_has_train_names,True,170 named rows
+delay_archive_readable,True,50 data rows
+delay_required_columns,True,"required: Train No, Train Name, Avg. Delay"
+delay_train_numbers,True,50/50 rows have valid train identifiers
+delay_duration_format,True,50/50 rows parse as hour/minute durations
+mas_platform_layout,True,"17 platforms: 12 main, 5 suburban, 1 short-bay/short-rake platform"
+mas_main_suburban_separation,True,generated MAS scenario has explicit main/suburban platform sections

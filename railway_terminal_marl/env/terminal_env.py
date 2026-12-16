@@ -42,16 +42,37 @@ class RailwayTerminusEnv(ParallelEnv):
         scenario: Optional[ScenarioConfig] = None,
         seed: int = 0,
         coordination: str = "lowest_id",
-        reward_mode: str = "baseline",
+        action_masks: bool = True,
+        ignore_disruptions: bool = False,
+        observation_variant: str = "full",
+        reward_mode: str = "full",
     ):
         if coordination not in {"lowest_id", "random", "coordinated", "matching"}:
             raise ValueError(f"Unknown coordination method: {coordination}")
-        if reward_mode not in {"baseline", "shaped_v2"}:
-            raise ValueError(f"Unknown reward_mode: {reward_mode}")
-        self.scenario = scenario or default_scenario(seed=seed)
+        if observation_variant not in {"full", "queue_reduced", "platform_only"}:
+            raise ValueError(f"Unknown observation variant: {observation_variant}")
+        if reward_mode not in {"baseline", "full", "shaped_v2", "throughput", "queue_wait"}:
+            raise ValueError(f"Unknown reward mode: {reward_mode}")
+        self.scenario = copy.deepcopy(scenario or default_scenario(seed=seed))
+        if ignore_disruptions:
+            for platform in self.scenario.platforms:
+                platform.closure_intervals = []
+            for train in self.scenario.trains:
+                planned_arrival = max(
+                    0,
+                    train.scheduled_arrival - getattr(train, "arrival_delay", 0),
+                )
+                train.scheduled_arrival = planned_arrival
+                train.cancelled = False
+                train.unexpected = False
+                train.arrival_delay = 0
+                train.delay_mins = 0
+        self.action_masks = action_masks
+        self.ignore_disruptions = ignore_disruptions
+        self.observation_variant = observation_variant
+        self.reward_mode = reward_mode
         self.seed = seed
         self.coordination = coordination
-        self.reward_mode = reward_mode
         self.possible_agents = [f"platform_{p.id}" for p in self.scenario.platforms]
         self._platform_by_agent = {f"platform_{p.id}": p for p in self.scenario.platforms}
         self.max_queue = self.scenario.max_queue
@@ -61,7 +82,13 @@ class RailwayTerminusEnv(ParallelEnv):
         self._per_train_feats = 6
         self._platform_feats = 5
         self._global_feats = 2
-        self._obs_len = self._platform_feats + self.max_queue * self._per_train_feats + self._global_feats
+        if self.observation_variant == "full":
+            queue_features = self.max_queue * self._per_train_feats
+        elif self.observation_variant == "queue_reduced":
+            queue_features = self.max_queue * 2
+        else:
+            queue_features = 0
+        self._obs_len = self._platform_feats + queue_features + self._global_feats
 
         self.render_mode = None
         self.events: List[dict] = []          # allocation events, for the simulator viz
@@ -81,6 +108,9 @@ class RailwayTerminusEnv(ParallelEnv):
         """Return boolean mask over Discrete(max_queue + 1) actions for `agent`."""
         mask = np.zeros(self.max_queue + 1, dtype=bool)
         mask[self.max_queue] = True  # wait/no-op is always valid
+        if not self.action_masks:
+            mask[:] = True
+            return mask
         if agent not in self.agents or not self._is_free(agent):
             return mask
         platform = self._platform_by_agent[agent]
@@ -100,6 +130,26 @@ class RailwayTerminusEnv(ParallelEnv):
         if not section_ok(getattr(platform, "section", ""), getattr(train, "section", ""), has_suburban):
             return False
         return True
+
+    def _invalid_reward(self) -> float:
+        if self.reward_mode == "throughput":
+            return -0.1
+        if self.reward_mode == "queue_wait":
+            return -0.05
+        return -0.5
+
+    def _allocation_reward(self, platform: Platform, train: TrainSpec, wait: int) -> float:
+        if self.reward_mode == "throughput":
+            return 1.0
+        if self.reward_mode == "queue_wait":
+            return -0.05 * wait - 0.01 * len(self.queue)
+        priority_bonus = 1.5 if train.priority == 0 else 1.0
+        match_quality = 1.0 - 0.2 * (
+            LEN_ONEHOT[platform.length_class] - LEN_ONEHOT[train.length_class]
+        )
+        if self.reward_mode == "shaped_v2":
+            return 1.0 + priority_bonus * match_quality - min(0.8, 0.03 * wait)
+        return priority_bonus * match_quality - 0.05 * wait
 
     def get_throat_corridor(self, platform_id: int) -> str:
         p = self._platform_by_agent.get(f"platform_{platform_id}")
@@ -231,7 +281,7 @@ class RailwayTerminusEnv(ParallelEnv):
             if action == self.max_queue:
                 continue
             if action < 0 or action >= len(self.queue):
-                rewards[agent] -= 0.5
+                rewards[agent] += self._invalid_reward()
                 self.invalid_actions += 1
                 self.invalid_empty_actions += 1
                 continue
@@ -261,19 +311,19 @@ class RailwayTerminusEnv(ParallelEnv):
                         if not self._is_compatible(platform, train):
                             self.invalid_actions += 1
                             self.invalid_incompatible_actions += 1
-                            rewards[claimant] -= 1.0
+                            rewards[claimant] += 2.0 * self._invalid_reward()
                         elif (
                             platform.approach_group in assigned_groups
                             or self.approach_busy_until.get(platform.approach_group, 0) > self.t
                         ):
                             self._record_approach_conflict(claimant, q_idx)
-                            rewards[claimant] -= 0.3
+                            rewards[claimant] += self._invalid_reward() * 0.6
                         elif winner is not None:
                             self._record_claim_conflict(claimant, q_idx)
-                            rewards[claimant] -= 0.3
+                            rewards[claimant] += self._invalid_reward() * 0.6
                         else:
                             self._record_claim_conflict(claimant, q_idx)
-                            rewards[claimant] -= 0.3
+                            rewards[claimant] += self._invalid_reward() * 0.6
         else:
             assignments = []
             used_approach_groups = set()
@@ -286,11 +336,11 @@ class RailwayTerminusEnv(ParallelEnv):
                 for loser in claimants:
                     if loser != winner:
                         self._record_claim_conflict(loser, q_idx)
-                        rewards[loser] -= 0.3
+                        rewards[loser] += self._invalid_reward() * 0.6
                 platform = self._platform_by_agent[winner]
                 train = self.queue[q_idx]["spec"]
                 if not self._is_compatible(platform, train):
-                    rewards[winner] -= 1.0
+                    rewards[winner] += 2.0 * self._invalid_reward()
                     self.invalid_actions += 1
                     self.invalid_incompatible_actions += 1
                     continue
@@ -299,7 +349,7 @@ class RailwayTerminusEnv(ParallelEnv):
                     or self.approach_busy_until.get(platform.approach_group, 0) > self.t
                 ):
                     self._record_approach_conflict(winner, q_idx)
-                    rewards[winner] -= 0.3
+                    rewards[winner] += self._invalid_reward() * 0.6
                     continue
                 assignments.append((winner, q_idx))
                 used_approach_groups.add(platform.approach_group)
@@ -358,14 +408,7 @@ class RailwayTerminusEnv(ParallelEnv):
                 self.rule_compliance_count += 1
             else:
                 self.rule_violation_count += len(violations_clear)
-            priority_bonus = 1.5 if train.priority == 0 else 1.0
-            match_quality = 1.0 - 0.2 * (LEN_ONEHOT[platform.length_class] - LEN_ONEHOT[train.length_class])
-            if self.reward_mode == "shaped_v2":
-                wait_penalty = min(0.8, 0.03 * wait)
-                rewards[winner] += 1.0 + priority_bonus * match_quality - wait_penalty
-            else:
-                wait_penalty = 0.05 * wait
-                rewards[winner] += priority_bonus * match_quality - wait_penalty
+            rewards[winner] += self._allocation_reward(platform, train, wait)
             self.total_wait += wait
             self.wait_times.append(wait)
             self.trains_served += 1
@@ -402,6 +445,8 @@ class RailwayTerminusEnv(ParallelEnv):
         if self.reward_mode == "shaped_v2":
             n_agents = max(1, len(self.agents))
             shared_term = -0.05 * (n_waiting / max(1, self.max_queue)) - (2.0 * self._step_diverted) / n_agents
+        elif self.reward_mode == "queue_wait":
+            shared_term = -0.05 * n_waiting
         else:
             shared_term = -0.02 * n_waiting
         for a in self.agents:
@@ -641,6 +686,27 @@ class RailwayTerminusEnv(ParallelEnv):
         }
         total_capacity = len(self.scenario.platforms) * max(1, self.scenario.horizon)
         arrival_horizon = self.scenario.arrival_horizon or self.scenario.horizon
+        action_count = self.invalid_actions + self.trains_served + self.repeated_claims
+        infeasible_action_rate = (
+            self.invalid_actions / action_count if action_count else 0.0
+        )
+        platform_allocations = [
+            float(self.assignments_by_platform.get(platform.id, 0))
+            for platform in self.scenario.platforms
+        ]
+        allocation_mean = statistics.mean(platform_allocations) if platform_allocations else 0.0
+        if allocation_mean > 0:
+            allocation_variance = statistics.mean(
+                (value - allocation_mean) ** 2 for value in platform_allocations
+            )
+            fairness = 1.0 - (
+                sum(abs(a - b) for a in platform_allocations for b in platform_allocations)
+                / (2.0 * len(platform_allocations) ** 2 * allocation_mean)
+            )
+        else:
+            fairness = 1.0
+        delay_minutes = avg_wait * 2.0
+        throughput = self.trains_served / max(1, arrival_horizon)
         return {
             "scenario": self.scenario.name,
             "coordination": self.coordination,
@@ -651,6 +717,13 @@ class RailwayTerminusEnv(ParallelEnv):
             "trains_served": self.trains_served,
             "total_trains": total_trains,
             "service_completion_percentage": 100.0 * self.trains_served / eligible if eligible else 100.0,
+            "completion_percentage": 100.0 * self.trains_served / eligible if eligible else 100.0,
+            "throughput": throughput,
+            "throughput_per_hour": throughput * 30.0,
+            "delay_ticks": avg_wait,
+            "delay_minutes": delay_minutes,
+            "infeasible_action_rate": infeasible_action_rate,
+            "fairness_index": max(0.0, min(1.0, fairness)),
             "cancelled_trains": cancelled,
             "diverted_trains": diverted,
             "stranded_trains": stranded,
@@ -738,22 +811,28 @@ class RailwayTerminusEnv(ParallelEnv):
         )
         feats = _onehot(LEN_ONEHOT[platform.length_class], 3) + [platform_type, busy_frac]
 
-        for i in range(self.max_queue):
-            if i < len(self.queue):
-                row = self.queue[i]
-                spec = row["spec"]
-                wait_norm = min(1.0, row["wait"] / 20.0)
-                category_code = {
-                    "Premium": 0.0,
-                    "Express": 0.25,
-                    "Passenger": 0.5,
-                    "Local": 0.75,
-                    "Suburban EMU": 1.0,
-                }.get(spec.category, float(spec.priority))
-                feats += [wait_norm] + _onehot(LEN_ONEHOT[spec.length_class], 3) + \
-                    [1.0 if spec.electrified_required else 0.0, category_code]
-            else:
-                feats += [0.0] * self._per_train_feats
+        if self.observation_variant != "platform_only":
+            for i in range(self.max_queue):
+                if i < len(self.queue):
+                    row = self.queue[i]
+                    spec = row["spec"]
+                    wait_norm = min(1.0, row["wait"] / 20.0)
+                    if self.observation_variant == "queue_reduced":
+                        feats += [wait_norm, float(spec.priority)]
+                        continue
+                    category_code = {
+                        "Premium": 0.0,
+                        "Express": 0.25,
+                        "Passenger": 0.5,
+                        "Local": 0.75,
+                        "Suburban EMU": 1.0,
+                    }.get(spec.category, float(spec.priority))
+                    feats += [wait_norm] + _onehot(LEN_ONEHOT[spec.length_class], 3) + \
+                        [1.0 if spec.electrified_required else 0.0, category_code]
+                elif self.observation_variant == "queue_reduced":
+                    feats += [0.0, 0.0]
+                else:
+                    feats += [0.0] * self._per_train_feats
 
         feats += [self.t / self.scenario.horizon, len(self.queue) / self.max_queue]
         return np.array(feats, dtype=np.float32)

@@ -1,0 +1,228 @@
+{
+  "algorithm": "centralized_shared_parameter_ppo",
+  "training_scenario": "moderate_traffic",
+  "training_seeds": [
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40
+  ],
+  "test_profiles": [
+    "low_traffic",
+    "moderate_traffic",
+    "high_traffic",
+    "peak_hour",
+    "platform_disruption",
+    "extreme_stress"
+  ],
+  "validation_scenario_seeds": [
+    510001,
+    510002,
+    510003,
+    510004,
+    510005,
+    510006,
+    510007,
+    510008,
+    510009,
+    510010
+  ],
+  "test_scenario_seeds": [
+    610001,
+    610002,
+    610003,
+    610004,
+    610005,
+    610006,
+    610007,
+    610008,
+    610009,
+    610010
+  ],
+  "seed_protocol": {
+    "training_seeds": [
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40
+    ],
+    "validation_seeds": [
+      510001,
+      510002,
+      510003,
+      510004,
+      510005,
+      510006,
+      510007,
+      510008,
+      510009,
+      510010
+    ],
+    "test_seeds": [
+      610001,
+      610002,
+      610003,
+      610004,
+      610005,
+      610006,
+      610007,
+      610008,
+      610009,
+      610010
+    ]
+  },
+  "total_timesteps_per_seed": 50000,
+  "coordination": "lowest_id",
+  "evaluation_coordination_methods": [
+    "lowest_id",
+    "random",
+    "coordinated"
+  ],
+  "matching_controller_note": "Maximum-weight matching allocates from the full feasible graph and does not use policy actions; it is evaluated as a separate baseline.",
+  "training_test_seed_overlap": false,
+  "hardware_runtime_recorded_per_seed": true,
+  "additional_learning_architectures": [],
+  "independent_training_note": null,
+  "research_analysis": {
+    "paired_reference": "matching",
+    "paired_tests": [
+      "Wilcoxon signed-rank",
+      "paired t-test fallback"
+    ],
+    "multiple_comparison_correction": "Holm",
+    "effect_size": "Cohen's dz",
+    "uncertainty": "95% bootstrap confidence intervals",
+    "baselines": [
+      "fcfs",
+      "priority_first",
+      "best_fit",
+      "shortest_dwell",
+      "matching"
+    ],
+    "convergence_metrics": [
+      "episode_reward",
+      "avg_wait"
+    ],
+    "ablations": [
+      "lowest_id",
+      "random",
+      "coordinated",
+      "matching"
+    ]
+  },
+  "ablations": {
+    "baseline_full": {
+      "action_masks": true,
+      "coordination": "coordinated",
+      "ignore_disruptions": false,
+      "observation_variant": "full",
+      "reward_mode": "full"
+    },
+    "no_action_masks": {
+      "action_masks": false,
+      "coordination": "lowest_id",
+      "ignore_disruptions": false,
+      "observation_variant": "full",
+      "reward_mode": "full"
+    },
+    "no_matching": {
+      "action_masks": true,
+      "coordination": "random",
+      "ignore_disruptions": false,
+      "observation_variant": "full",
+      "reward_mode": "full"
+    },
+    "ignore_disruptions": {
+      "action_masks": true,
+      "coordination": "coordinated",
+      "ignore_disruptions": true,
+      "observation_variant": "full",
+      "reward_mode": "full"
+    },
+    "platform_only_state": {
+      "action_masks": true,
+      "coordination": "coordinated",
+      "ignore_disruptions": false,
+      "observation_variant": "platform_only",
+      "reward_mode": "full"
+    },
+    "queue_reduced_state": {
+      "action_masks": true,
+      "coordination": "coordinated",
+      "ignore_disruptions": false,
+      "observation_variant": "queue_reduced",
+      "reward_mode": "full"
+    },
+    "throughput_reward": {
+      "action_masks": true,
+      "coordination": "coordinated",
+      "ignore_disruptions": false,
+      "observation_variant": "full",
+      "reward_mode": "throughput"
+    },
+    "queue_wait_reward": {
+      "action_masks": true,
+      "coordination": "coordinated",
+      "ignore_disruptions": false,
+      "observation_variant": "full",
+      "reward_mode": "queue_wait"
+    }
+  },
+  "strong_optimization_baselines": [
+    "maximum_weight_matching",
+    "lookahead_matching",
+    "milp_assignment"
+  ]
+}

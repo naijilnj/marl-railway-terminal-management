@@ -1,0 +1,897 @@
+\documentclass[conference,a4paper]{IEEEtran}
+\usepackage{amsmath,amsfonts,amssymb}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{array}
+\usepackage{textcomp}
+\usepackage{stfloats}
+\usepackage{url}
+\usepackage{graphicx}
+\usepackage{tabularx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.16}
+\usepackage[hidelinks]{hyperref}
+\hyphenation{op-tical net-works semi-conduc-tor IEEE-Xplore}
+
+\newcommand{\cf}[1]{\texttt{#1}}
+\makeatletter
+\newcommand{\linebreakand}{\end{@IEEEauthorhalign}\hfill\mbox{}\par\mbox{}\hfill\begin{@IEEEauthorhalign}}
+\makeatother
+
+\begin{document}
+
+\title{An Autonomous Railway Junction and Terminal Management Framework for Indian Railways Based on Multi-Agent Reinforcement Learning}
+
+\author{
+\IEEEauthorblockN{Haroon Rashid\textsuperscript{1}, Naijil Aji\textsuperscript{1}, Dr. Srutha Keerthi B\textsuperscript{1*}}
+\IEEEauthorblockA{\textsuperscript{1}Department of Mathematics, School of Advanced Sciences,\\
+Vellore Institute of Technology, Chennai Campus, Chennai -- 600 127, India\\
+\textsuperscript{*}Corresponding author: sruthakeerthi.b@vit.ac.in}
+}
+
+\maketitle
+
+\begin{abstract}
+A railway terminus has a fixed number of platforms and a steady stream of trains that differ in priority, length and dwell time. Deciding which train goes to which platform, with several decisions made at once, is a sequential problem. We model it as a cooperative multi-agent reinforcement learning task in which every platform is an agent and all agents draw from one shared waiting queue, and we train a single shared PPO policy on the joint, flattened observation of all platforms. The environment checks length and electrification compatibility, settles simultaneous claims on one train in favour of the lowest platform identifier, and rewards good fit, priority, short waits and a small queue. The experiments use a synthetic scenario that borrows the platform layout of MGR Chennai Central (17 platforms, 62 generated trains, no real timetable). In one training run the average wait dropped from 0.548 to 0.016 timesteps and invalid actions from 5{,}259 to 639 per episode, while conflicts rose from 38 to 377. A deterministic rollout served all 62 trains with an average wait of 0.403, no invalid actions and 562 conflicts. We also ran three rule-based baselines (first-come-first-served, priority-first, best-fit) on 30 scenario seeds. All of them reached zero waiting time and full service, because the scenario is lightly loaded (about 9\% platform utilization), so the PPO rollout shows no advantage over them here. The rollout log shows that eight platforms claimed the contested train at every one of the 62 allocation steps and never won, and that only three of the 17 platforms received trains. This fits coordination supplied by the tie-breaking rule rather than learned by the policy. The project documentation also reports a single-seed benchmark on a later 288-train real-timetable version, in which five methods differ by at most 0.08 ticks of average wait; we did not re-run it. Reward ablations, multi-seed training and unseen-schedule tests of PPO are specified but not executed, so we make no claim of benefit, generalization or robustness.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Multi-agent reinforcement learning, railway terminal, platform allocation, proximal policy optimization, railway traffic management, intelligent transportation systems, resource allocation.
+\end{IEEEkeywords}
+
+%==========================================================================
+\section{Introduction}
+\IEEEPARstart{A}{} railway terminus has a fixed set of platforms and a continuous flow of arriving trains. Each train holds a platform for its dwell time and then leaves a turnaround gap before the platform can be used again. Choosing platforms for arriving trains is one of the routine decisions in railway traffic management, and it has been studied as station routing, platforming and scheduling \cite{caprara2007,corman2015}. We look at a deliberately small piece of that problem: assigning trains to compatible platforms at a single terminal. Network-wide traffic, signaling and interlocking are outside the model.
+
+\subsection{Problem and Motivation}
+Platforms are the scarce resource at a terminus. Express and premium services share the station with frequent, short-dwell suburban trains, platforms differ in length and electrification, and more than one free platform may suit the same waiting train. The problem we study is the \emph{dynamic allocation of trains to compatible platforms at a railway terminus under competing platform resources, train priorities, platform occupancy, queueing, dwell times, turnaround constraints and simultaneous allocation decisions.} Every assignment changes platform occupancy, the queue and later waiting times, so the problem has the shape of a Markov decision process \cite{sutton2018}. If each platform is an agent, the number of agents is fixed and competing claims on one train become visible in the model. Surveys of cooperative MARL describe this setting \cite{zhang2021}.
+
+\subsection{Research Gap}
+A platform-allocation policy has to respect local platform limits, use the shared queue, deal with other platforms claiming the same train, and still serve a queue-level goal. For the implementation studied here it is not yet known whether a learned shared policy does this better than simple dispatching rules, which reward terms matter, or whether the behavior carries over to unseen schedules.
+
+\subsection{Research Questions}
+We organize the study around four questions, each tied to an experiment (Table~\ref{tab:rq}).
+\begin{itemize}
+\item \textbf{RQ1:} Can the shared-policy PPO formulation learn to reduce train waiting time and invalid allocation decisions in a constrained terminal environment?
+\item \textbf{RQ2:} How does the learned policy perform compared with simple rule-based allocation strategies?
+\item \textbf{RQ3:} How do the components of the reward function influence allocation quality, queue clearance and coordination between platform agents?
+\item \textbf{RQ4:} Does the learned policy generalize from the training schedule to unseen arrival schedules and altered terminal conditions?
+\end{itemize}
+We could not retrain PPO here, because the trained model file was missing and the computing environment had no deep-learning libraries. Only RQ1 and part of RQ2 therefore rest on PPO results that were actually produced. For RQ3 and RQ4 we give full protocols and executed baseline reference values, and we leave the questions open (Section~\ref{sec:rqsummary}).
+
+\begin{table}[!t]
+\caption{Research questions and experimental tests}
+\label{tab:rq}
+\centering
+\footnotesize
+\begin{tabularx}{\columnwidth}{@{}l X X@{}}
+\toprule
+RQ & Experiment & Metrics \\
+\midrule
+RQ1 & E1 training telemetry; E2 deterministic rollout & Avg.\ wait, invalid actions, served, conflicts \\
+RQ2 & E3 baselines (FCFS, priority-first, best-fit, independent greedy) vs.\ PPO rollout & Avg./total wait, service, invalid, conflicts, utilization, queue length \\
+RQ3 & E5 reward ablations A1--A5 & Same, plus conflicts per allocation \\
+RQ4 & E6 unseen seeds and perturbed scenarios & Same \\
+RQ1--3 (behavior) & E4 claim/allocation analysis of rollout log & Claims and wins per platform, Gini, HHI, conflicts per allocation \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Contributions}
+\begin{enumerate}
+\item A PettingZoo terminal environment in which platforms are the agents, with structured per-platform observations, a discrete claim-or-wait action and explicit handling of conflicts and compatibility.
+\item A shared-policy training pipeline: a custom adapter turns the multi-agent environment into a single-agent Gymnasium problem, and standard PPO is trained on it. We propose no new RL algorithm.
+\item A synthetic 17-platform scenario modeled on the platform layout of MGR Chennai Central, a deterministic rollout and a live inference layer.
+\item An empirical study: PPO training telemetry and a rollout from the project, a baseline comparison we ran on 30 scenario seeds, and an analysis of how platforms claim, conflict and receive trains.
+\item Runnable protocols (code supplied) for reward ablations, multi-seed training and unseen-schedule tests, with baseline reference values for the perturbed scenarios.
+\item A summary, reported as documented and not re-run, of later extensions (real-timetable scenario, delay ingestion, rule audit, bipartite-matching coordination) and their five-method benchmark (Section~\ref{sec:ext}).
+\end{enumerate}
+
+\begin{figure*}[!t]
+\centering
+\begin{tikzpicture}[
+  node distance=0.55cm and 0.6cm,
+  blk/.style={draw,rounded corners=2pt,align=center,font=\scriptsize,minimum height=0.95cm,text width=2.9cm,fill=blue!6},
+  dep/.style={blk,fill=green!8},
+  arr/.style={-{Stealth[length=2mm]},thick}]
+\node[blk] (a) {Scenario generator\\\cf{config.py}\\(seeded, synthetic)};
+\node[blk,right=of a] (b) {PettingZoo \cf{ParallelEnv}\\\cf{terminal\_env.py}\\(platform agents)};
+\node[blk,right=of b] (c) {Multi-agent adapter\\\cf{multiagent\_adapter.py}\\(flatten / split)};
+\node[blk,right=of c] (d) {Shared PPO (SB3)\\\cf{train.py}\\\cf{MlpPolicy}};
+\node[dep,below=0.9cm of d] (e) {Trained policy\\\cf{ppo\_terminus.zip}};
+\node[dep,left=of e] (f) {Deterministic rollout\\\cf{record\_rollout}\\(event log, metrics)};
+\node[dep,left=of f] (g) {Live runner\\\cf{live\_runner.py}\\(continuous inference)};
+\node[dep,left=of g] (h) {FastAPI / WebSocket\\\cf{app.py}\\station, signals, dashboard};
+\draw[arr] (a)--(b); \draw[arr] (b)--(c); \draw[arr] (c)--(d);
+\draw[arr] (d)--(e); \draw[arr] (e)--(f); \draw[arr] (f)--(g); \draw[arr] (g)--(h);
+\node[font=\scriptsize\itshape,above=1pt of b,xshift=1.6cm] {training pipeline};
+\node[font=\scriptsize\itshape,below=1pt of g,xshift=-1.2cm] {evaluation and deployment layer};
+\end{tikzpicture}
+\caption{Overall system pipeline. Blue blocks form the training pipeline and green blocks the evaluation/inference layer. The live runner loads the saved policy and runs it against newly seeded scenarios; the deterministic rollout is the evaluation reported in Section~\ref{sec:rollout}. Components documented only for later versions (Section~\ref{sec:ext}) are not shown.}
+\label{fig:system}
+\end{figure*}
+
+\section{Related Work}
+
+\subsection{Railway Platform Allocation and Scheduling}
+Station platform assignment has long been handled with optimization. Carey and Carville studied scheduling and platforming at busy, complex stations using heuristic and optimization-based procedures \cite{carey2003}. Zwaneveld et al. cast the routing of trains through a station as a node-packing problem and gave algorithms for it \cite{zwaneveld1996}. Wider surveys cover optimization models for train routing and scheduling \cite{cordeau1998} and passenger railway optimization \cite{caprara2007}, and one review focuses on online dynamic models for railway traffic management \cite{corman2015}. These methods usually rely on mathematical programming, constraint models, dispatching rules or heuristics solved for a given set of arrivals, and each solve needs an explicit model of the objective and the constraints.
+
+\subsection{Reinforcement Learning for Railway Operations}
+Reinforcement learning has been used for railway scheduling and rescheduling. Khadilkar proposed a scalable RL algorithm for scheduling railway lines \cite{khadilkar2019}, and \v{S}emrov et al. applied RL to train rescheduling on a single-track railway \cite{semrov2016}. The Flatland challenge offers a multi-agent RL benchmark in which the agents are trains moving through a rail network \cite{mohanty2020}. In those works the agents are trains, or the decisions concern line scheduling and routing. Here the agents are the platforms of a single terminal.
+
+\subsection{Multi-Agent Reinforcement Learning}
+Cooperative MARL covers decentralized execution with parameter sharing \cite{gupta2017,terry2020}, actor-critic methods with centralized critics such as MADDPG and COMA \cite{lowe2017,foerster2018}, value decomposition as in QMIX \cite{rashid2018}, and PPO-based methods such as MAPPO \cite{yu2022}. They differ in what information is shared during training and execution and in how credit is assigned to single agents under a shared reward. We implement and evaluate none of them.
+
+\subsection{Research Gap}
+Most of the railway work above treats trains or line segments as the decision units, or solves allocation with optimization models. We instead make platforms the agents, let them act on one shared train queue with explicit claim conflicts, train a single PPO policy over them, and compare its behavior with transparent baselines. What we contribute is the formulation, its implementation and an empirical look at its behavior. We do not show an improvement over the cited approaches.
+
+\section{System Model}
+
+\subsection{Platform Agents}
+Each platform is an agent, so the agent set is
+\begin{equation}
+\mathcal{A}=\{a_1,a_2,\ldots,a_N\},
+\end{equation}
+with $N$ fixed within an episode. In the MGR Chennai Central--inspired scenario $N=17$: 12 main-terminal platforms (labelled 1, 2A, 3, \ldots, 12), where 2A is a short bay platform, and 5 suburban platforms (labelled 13--17). The default scenario has $N=6$. Every platform has a length class, an electrification flag and a turnaround buffer.
+
+\subsection{Train Queue}
+Trains arrive on a schedule and join a shared waiting queue
+\begin{equation}
+Q_t=\{T_1,T_2,\ldots,T_k\},\quad k\le Q_{\max},
+\end{equation}
+kept in order of admission. A train has a scheduled arrival time, a dwell time, a required length class, an electrification requirement, a priority (0 for express or premium, 1 for local) and display attributes (label and category). Each queued train also carries its current waiting time $w$. If the queue already holds $Q_{\max}$ trains when another arrives, the new train is not admitted to the observed queue. The implementation notes that scenarios are sized to avoid this, and in the reported experiments all trains were served.
+
+\subsection{Platform Constraints}
+Length classes are ordered $\text{short}<\text{medium}<\text{long}$, and $\rho(\cdot)$ is the rank of a class. Platform $p$ can accept train $t$ only if
+\begin{equation}
+\rho(\ell_p)\ge\rho(\ell_t)
+\;\wedge\;
+\bigl(\neg e_t \,\vee\, e_p\bigr),
+\label{eq:compat}
+\end{equation}
+where $e_t$ says that train $t$ needs electrification and $e_p$ that platform $p$ is electrified. A platform is \emph{busy} from allocation through $t_{\text{alloc}}+d_t$ inclusive, with $d_t$ the dwell time, and \emph{free} after that. At allocation the environment also records a turnaround-ready time $t_{\text{alloc}}+d_t+\beta_p$, where $\beta_p$ is the platform's turnaround buffer. In the supplied code this value is stored and shown in the live interface, but the free/busy test that decides which platforms may act looks only at the busy interval. The buffer therefore does not delay platform availability at present (Section~\ref{sec:limits}). In the environment version used for E1--E4 the section label (main or suburban) is only used for display and utilization reporting. It plays no part in the compatibility test, so a suburban train can go to a main platform whenever constraint \eqref{eq:compat} holds, and in the rollout all 46 suburban services did end up on main-terminal platforms. The updated project documentation describes a later version that restricts suburban services to platforms 13--17 and express services to platforms 1--12 (Section~\ref{sec:ext}). That restriction is not part of the experiments reported here.
+\section{Environment Formulation}
+
+\subsection{Observation Space}
+Each platform agent receives a vector in $[-1,1]^d$ with
+\begin{equation}
+d = 5 + 6Q + 2,
+\label{eq:d}
+\end{equation}
+where $Q=Q_{\max}$ (\cf{max\_queue}). Table~\ref{tab:obs} lists the three feature groups. Queue slots beyond the current queue length are filled with zeros, so the observation always has the same size. Slots follow admission order. Apart from its length class, electrification flag and busy fraction, a platform has no separate identity feature.
+
+\begin{table}[!t]
+\caption{Per-agent observation features}
+\label{tab:obs}
+\centering
+\footnotesize
+\begin{tabularx}{\columnwidth}{@{}l c X@{}}
+\toprule
+Group & Dim. & Content \\
+\midrule
+Platform & 5 & Length class (one-hot, 3); electrified flag; busy fraction $\min\!\bigl(1,(t_{\text{busy}}-t)/15\bigr)$ (0 if free) \\
+Queue slot (each of $Q$) & 6 & Waiting time $\min(1,w/20)$; train length class (one-hot, 3); electrification required; priority (0 express, 1 local). All zeros if slot empty \\
+Global & 2 & $t/T_{\text{horizon}}$; queue length$/Q$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The policy takes the per-platform vectors concatenated into one input:
+\begin{equation}
+D = N\,d.
+\label{eq:D}
+\end{equation}
+With $Q=16$ and $N=17$ (MGR scenario), $d=103$ and $D=1751$. With $Q=10$ and $N=6$ (default scenario), $d=67$ and $D=402$.
+
+\subsection{Action Space}
+Each agent picks
+\begin{equation}
+a_i\in\{0,1,\ldots,Q\},
+\label{eq:action}
+\end{equation}
+where $a_i<Q$ claims the queue slot with that index and $a_i=Q$ means wait. Only the actions of free platforms are processed; a busy platform's action is ignored and carries no penalty. An action means ``claim this waiting train for this platform.'' The model contains no signal control or routing.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[
+  node distance=0.5cm,
+  b/.style={draw,rounded corners=2pt,align=center,font=\scriptsize,minimum height=0.8cm,fill=blue!6},
+  arr/.style={-{Stealth[length=1.8mm]},thick}]
+\node[b,text width=1.9cm] (plat) {Platform agents $a_1\ldots a_N$\\(only free ones act)};
+\node[b,text width=2.0cm,right=0.55cm of plat] (res) {Claim grouping,\\lowest-id wins,\\compatibility check};
+\node[b,text width=1.8cm,right=0.55cm of res] (upd) {Allocate, busy interval, reward};
+\node[b,text width=3.6cm,below=0.9cm of res,fill=orange!10] (que) {Shared queue $Q_t$ (padded to $Q_{\max}$)\\age waiting trains, admit arrivals};
+\draw[arr] (plat)--node[above,font=\tiny]{claims}(res);
+\draw[arr] (res)--(upd);
+\draw[arr] (upd.south) |- (que.east);
+\draw[arr] (que.west) -| node[below,pos=0.2,font=\tiny]{$o_i^{t+1}$} (plat.south);
+\draw[arr] (que.north)--(res.south);
+\end{tikzpicture}
+\caption{Multi-agent terminal environment. Free platforms submit claims on queue slots; the environment resolves conflicts, checks compatibility, allocates trains, ages the queue, and returns new observations and rewards.}
+\label{fig:env}
+\end{figure}
+
+\subsection{Transition Logic}
+Algorithm~\ref{alg:step} summarizes one environment step as implemented in \cf{terminal\_env.py}.
+
+\begin{algorithm}[!t]
+\caption{Environment step (\cf{RailwayTerminusEnv.step})}
+\label{alg:step}
+\begin{algorithmic}[1]
+\small
+\STATE $\mathcal{C}\leftarrow\emptyset$ (map from queue index to claimants)
+\FOR{each free platform $i$}
+  \IF{$a_i=Q$} \STATE \textbf{continue}
+  \ELSIF{$a_i\ge |Q_t|$} \STATE $r_i\mathrel{-}=0.5$; invalid actions $+\!=1$
+  \ELSE \STATE add $i$ to $\mathcal{C}[a_i]$
+  \ENDIF
+\ENDFOR
+\FOR{each $(q,\mathcal{S})\in\mathcal{C}$}
+  \STATE $i^\star\leftarrow$ platform in $\mathcal{S}$ with lowest ID; train $T\leftarrow Q_t[q]$
+  \FOR{each $j\in\mathcal{S}\setminus\{i^\star\}$}
+    \STATE $r_j\mathrel{-}=0.3$; conflicts $+\!=1$; log conflict event
+  \ENDFOR
+  \IF{$i^\star$ incompatible with $T$ per \eqref{eq:compat}}
+    \STATE $r_{i^\star}\mathrel{-}=1.0$; invalid actions $+\!=1$; $T$ stays queued
+  \ELSE
+    \STATE mark $q$ for removal; busy until $t+d_T$; ready at $t+d_T+\beta_{i^\star}$
+    \STATE $r_{i^\star}\mathrel{+}=b\,m-0.05\,w_T$; accumulate $w_T$; served $+\!=1$
+  \ENDIF
+\ENDFOR
+\STATE remove allocated trains from $Q_t$; increment $w$ of remaining trains
+\STATE $n\leftarrow|Q_t|$; \textbf{for all} agents $i$: $r_i\mathrel{-}=0.02\,n$
+\STATE $t\leftarrow t+1$; admit trains with scheduled arrival $\le t$
+\STATE terminate if $t\ge T_{\text{horizon}}$ and queue and pending set are empty; truncate if $t\ge T_{\text{horizon}}$
+\end{algorithmic}
+\end{algorithm}
+
+Two things follow from this structure. A winning platform that turns out to be incompatible still uses up the claim, so the contested train is not allocated to anyone in that step. And losing claimants are penalized whether or not the winner's allocation turns out to be valid.
+
+\subsection{Reward Function}
+The reward for an agent in a step is an individual term plus a shared term. The individual term $r^{\text{ind}}_i$ is
+\begin{equation}
+r^{\text{ind}}_i =
+\begin{cases}
+-0.5 & \text{empty-slot claim},\\
+-0.3 & \text{conflict loser},\\
+-1.0 & \text{incompatible allocation},\\
+b\,m - 0.05\,w & \text{valid allocation},
+\end{cases}
+\label{eq:reward}
+\end{equation}
+and equals $0$ for agents that wait or are busy. Here
+\begin{equation}
+b=\begin{cases}1.5 & \text{priority-0 train}\\ 1.0 & \text{otherwise}\end{cases},\qquad
+m = 1-0.2\,(\rho(\ell_p)-\rho(\ell_t)),
+\end{equation}
+where $w$ is the waiting time of the allocated train and $\rho(\ell_p)$, $\rho(\ell_t)$ are the length-class ranks of platform and train. The factor $m$ is 1 for an exact length match and falls when a train sits on a longer platform than it needs. The shared term
+\begin{equation}
+r^{\text{sh}}=-0.02\,n
+\end{equation}
+is added to \emph{every} agent in every step, with $n$ the number of trains still waiting after allocation. It ties all platform agents to a queue-level goal: when one allocation shortens the queue, every agent's reward rises. The reward of agent $i$ is $r_i=r^{\text{ind}}_i+r^{\text{sh}}$, and Table~\ref{tab:reward} lists the coefficients.
+
+\begin{table}[!t]
+\caption{Reward components}
+\label{tab:reward}
+\centering
+\footnotesize
+\begin{tabular}{@{}lc@{}}
+\toprule
+Event & Value \\
+\midrule
+Empty-slot claim & $-0.5$ \\
+Conflict loser & $-0.3$ \\
+Incompatible allocation & $-1.0$ \\
+Valid allocation & $b\,m-0.05\,w$ \\
+Priority bonus $b$ (priority 0 / other) & $1.5$ / $1.0$ \\
+Length-match factor $m$ & $1-0.2(\rho(\ell_p)-\rho(\ell_t))$ \\
+Shared queue term (all agents, every step) & $-0.02\,n$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+\section{Shared-Policy Training Architecture}
+
+\subsection{From a Parallel Multi-Agent Environment to a Single Policy}
+\label{sec:shared}
+The raw environment is a PettingZoo \cf{ParallelEnv} \cite{terry2021} in which all agents act at the same time. The module \cf{multiagent\_adapter.py} wraps it as a Gymnasium environment \cite{towers2024} with a single agent:
+\begin{itemize}
+\item the observations of all platform agents are concatenated into one vector of length $D=Nd$ (Eq.~\eqref{eq:D});
+\item the action space is \cf{MultiDiscrete}$([Q{+}1]^N)$, one component per platform, and the vector is split into a per-platform action dictionary before the environment steps;
+\item the scalar reward is the sum of the agent rewards, $R_t=\sum_i r_i$, so the shared term enters the training signal as $-0.02\,N\,n$ per step (for $N=17$: $-0.34\,n$);
+\item an episode terminates when all agents terminate and is truncated when any agent is truncated.
+\end{itemize}
+The adapter also passes diagnostics (average wait, trains served, queue size, invalid actions, conflicts) through the \cf{info} dictionary.
+
+This is \emph{not} MAPPO, QMIX or any other multi-agent algorithm. The implementation trains \emph{one shared PPO policy over a flattened representation of all platform agents}. The project documentation calls this parameter sharing across platform agents. Strictly, a single network maps the joint observation to all $N$ action components through a factorized categorical output over platforms (the standard Stable-Baselines3 treatment of \cf{MultiDiscrete} actions). Execution is therefore centralized at the policy network, and a platform's identity is carried by its position in the concatenated vector, not by applying one per-agent network to local observations. An earlier prototype used SuperSuit for vectorization. This adapter replaced it, and SuperSuit is not a dependency of the implementation described here.
+
+\subsection{PPO Training}
+Training uses the off-the-shelf PPO of Stable-Baselines3 \cite{raffin2021} with the standard clipped surrogate objective \cite{schulman2017}:
+\begin{equation}
+L^{CLIP}(\theta)=\mathbb{E}\!\left[\min\!\Bigl(r_t(\theta)\hat A_t,\;\operatorname{clip}\bigl(r_t(\theta),1-\epsilon,1+\epsilon\bigr)\hat A_t\Bigr)\right],
+\end{equation}
+where $r_t(\theta)$ is the probability ratio between the new and old policies and $\hat A_t$ is the advantage estimate. There is no custom loss. Table~\ref{tab:ppo} lists the hyperparameters set explicitly in \cf{train.py}; everything else keeps the library default, and no hyperparameter search was run or reported.
+
+\begin{table}[!t]
+\caption{PPO configuration (\cf{train.py})}
+\label{tab:ppo}
+\centering
+\footnotesize
+\begin{tabular}{@{}lr@{}}
+\toprule
+Parameter & Value \\
+\midrule
+Algorithm & PPO (Stable-Baselines3) \\
+Policy & \cf{MlpPolicy} \\
+\cf{n\_steps} & 256 \\
+\cf{batch\_size} & 256 \\
+Learning rate & $3\times10^{-4}$ \\
+Discount $\gamma$ & 0.98 \\
+Entropy coefficient & 0.01 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,font=\scriptsize]
+\def\u{0.145}
+% platform 5, queue slots, global 2 (schematic widths)
+\draw[fill=blue!15] (0,0) rectangle (5*\u+0.3,0.6) node[midway]{plat.};
+\foreach \i in {1,2,3} {
+  \draw[fill=orange!15] ({1.025+(\i-1)*0.95},0) rectangle ({1.025+\i*0.95-0.05},0.6) node[midway]{slot \i};
+}
+\node at (4.25,0.3) {$\cdots$};
+\draw[fill=orange!15] (4.5,0) rectangle (5.4,0.6) node[midway]{slot $Q$};
+\draw[fill=green!15] (5.45,0) rectangle (6.35,0.6) node[midway]{global};
+\node[below] at (0.5,0) {5};
+\node[below] at (2.5,0) {$6Q$};
+\node[below] at (5.9,0) {2};
+\draw[decorate,decoration={brace,amplitude=3pt}] (0,0.7) -- (6.35,0.7) node[midway,above=3pt]{agent $i$: $d=5+6Q+2$};
+\draw[-{Stealth},thick] (3.2,-0.7)--(3.2,-1.1);
+\node[draw,align=center,minimum height=0.6cm,text width=7cm] at (3.2,-1.6) {concatenate over agents $\Rightarrow$ $D=Nd$ \quad $\to$ shared PPO $\to$ $N$ action heads, each $\in\{0,\ldots,Q\}$};
+\end{tikzpicture}
+\caption{Observation and action formulation. Per-agent vectors (platform, $Q$ queue slots of 6 features, global features) are concatenated into one input; the policy outputs one discrete action per platform.}
+\label{fig:obsact}
+\end{figure}
+\section{Synthetic Scenarios}
+
+\subsection{Scenario Generation}
+Two seeded scenario generators are provided in \cf{config.py}.
+
+\emph{Default scenario:} 6 platforms (two long electrified, one medium electrified, one medium non-electrified, two short non-electrified), 24 trains with inter-arrival gaps of 4--10 steps, and horizon 220.
+
+\emph{MGR Chennai Central--inspired scenario:} 17 platforms (12 main-terminal platforms, of which 11 are long and the short bay 2A, all electrified; 5 medium suburban platforms, all electrified), 62 trains, and a horizon of 366 steps, computed as the latest scheduled arrival plus dwell plus 20. Traffic consists of 16 long-distance trains (priority 0; 4 premium short-rake and 12 express in the logged rollout) and 46 suburban EMU services (priority 1, medium length, dwell 3--6). Table~\ref{tab:config} gives the configuration.
+
+\textbf{Scope of the data.} The platform \emph{structure} approximates MGR Chennai Central. Arrival times, dwell times, train labels, categories and train-to-platform assignments are all generated from seeded random draws and name lists. They do not come from a live or published timetable, and the system was not trained or evaluated on Indian Railways operational data. All platforms here are electrified, so the electrification constraint never binds and length compatibility is the active constraint. The updated documentation also describes a real-timetable scenario (Section~\ref{sec:ext}); experiments E1--E4 do not use it.
+
+\begin{table}[!t]
+\caption{Environment configuration of the two scenarios}
+\label{tab:config}
+\centering
+\footnotesize
+\begin{tabular}{@{}lcc@{}}
+\toprule
+ & Default & MGR-inspired \\
+\midrule
+Platforms $N$ & 6 & 17 \\
+Trains & 24 & 62 \\
+Queue size $Q$ & 10 & 16 \\
+Horizon (steps) & 220 & 366 \\
+Obs.\ dim.\ per agent $d$ & 67 & 103 \\
+Flattened input $D$ & 402 & 1751 \\
+Action values per platform & 11 & 17 \\
+Turnaround buffer $\beta_p$ & 1--3 & 5 or 2 \\
+Source of schedule & seeded synthetic & seeded synthetic \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%==========================================================================
+\section{Experimental Design}
+\label{sec:design}
+Experiments are separated by purpose, and we do not merge results across them. Table~\ref{tab:exp} specifies each one. The status column says whether a result came with the project, was produced in this study, or is only a protocol.
+
+\begin{table*}[!t]
+\caption{Experiment specifications. All use the MGR-inspired scenario with $N=17$, 62 trains (before perturbation), $Q=16$ and horizon 366 unless stated.}
+\label{tab:exp}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}p{0.6cm}p{2.3cm}p{2.1cm}p{2.6cm}p{1.5cm}p{2.0cm}p{2.8cm}p{2.2cm}@{}}
+\toprule
+Exp. & Purpose & Schedule seed(s) & PPO config & Policy mode & Runs & Metrics & Status \\
+\midrule
+E1 & Training (RQ1) & 0 (fixed during training) & Table~\ref{tab:ppo}, $\approx$300k steps & stochastic (training) & 1 run, 12 logged points & AvgWait, invalid, conflicts, served & supplied \\
+E2 & Deterministic evaluation (RQ1, RQ2) & 0 (same as training) & final model of E1 & deterministic & 1 episode & all metrics & supplied (event log) \\
+E3 & Baselines (RQ2) & 0--29 & none (rule-based) & deterministic rules & 30 episodes per method & all metrics, utilization, queue length & executed here \\
+E4 & Behavior analysis (RQ1--3) & 0 & final model of E1 & deterministic & 1 episode & claims, wins, Gini, HHI, conflicts/allocation & executed on supplied log \\
+E5 & Reward ablation A1--A5 (RQ3) & train 0--4; eval 100--129 & Table~\ref{tab:ppo}, 300k & deterministic & 5 configs $\times$ 5 seeds & all metrics & protocol, not run \\
+E6 & Generalization (RQ4) & train 0--4; eval 100--129 & models of E5-A1 & deterministic & 30 episodes $\times$ condition & all metrics & protocol, not run; baseline reference executed \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Baseline Policies (E3)}
+All baselines act through the environment's own claim mechanism. Three are centralized dispatchers that see the full state: in each step they go through the waiting trains in a fixed order and give each one a distinct free, compatible platform (compatibility as in Eq.~\eqref{eq:compat}), so every free platform's claim is unique and no conflicts can occur.
+\begin{itemize}
+\item \textbf{FCFS:} trains in admission order; each takes the free compatible platform with the lowest identifier.
+\item \textbf{Priority-First:} trains sorted by priority (express and premium first) and then by longer waiting time; lowest-identifier free compatible platform.
+\item \textbf{Best-Fit:} trains in admission order; each takes the free compatible platform with the smallest length class, ties broken by lowest identifier.
+\end{itemize}
+A fourth rule, \textbf{Independent Greedy}, serves as an uncoordinated reference: every free platform claims the oldest compatible waiting train on its own, so conflicts arise just as under the learned policy. The three centralized baselines have an information and coordination advantage that the PPO policy lacks, since the policy sees only its observation and acts separately for each platform. The comparison therefore shows what simple rules achieve in this scenario; it is not a like-for-like comparison of decentralized methods.
+
+\subsection{Perturbed Scenarios (E6 reference)}
+Perturbations are applied to the seeded scenario by wrapper functions, and the environment code stays unchanged. \emph{Density} $f$ multiplies scheduled arrival times by $f$, so $f<1$ compresses arrivals. \emph{Dwell} multiplies every dwell time. \emph{Delay} adds an independent uniform integer from $\{0,\ldots,5\}$ steps to each arrival. \emph{Closure} keeps the listed platforms busy for the whole episode, so their busy fraction reads 1 in the observation. The horizon is recomputed from the perturbed schedule. Training uses schedule seed 0 only, and unseen schedules use seeds that were not used in training.
+
+\subsection{Reward Ablations (E5)}
+Each ablation changes reward values only; the transitions stay the same. \textbf{A1} is the full, original reward. \textbf{A2} drops the priority bonus ($b=1$) and asks whether a priority-dependent reward is needed for express and premium trains to wait less. \textbf{A3} drops the shared queue term and asks what it contributes to queue clearance and to coupling between platforms. \textbf{A4} drops the length-match factor ($m=1$) and asks whether best-fit placement emerges from the reward shaping. \textbf{A5} drops the conflict-loser penalty and asks whether it cuts down redundant claims. The supplied wrapper \cf{ablation\_env.py} adjusts rewards from the events logged in each step. Its A1 setting is identical to the original environment, and for the other settings we checked the reward differences against hand-computed offsets under random actions.
+
+\subsection{Statistics and Reproducibility}
+Wherever several seeds exist, we report the mean $\pm$ sample standard deviation over $n$ scenario seeds. E1, E2 and E4 have a single run each, so no statistical significance is implied. The E3 baselines ran on the supplied \cf{config.py} and \cf{terminal\_env.py} without modification, so they correspond to the environment version without section segregation. The harness (\cf{harness.py}, \cf{stress.py}), the result files and the unexecuted PPO experiment script (\cf{run\_ppo\_experiments.py}) accompany this manuscript.
+
+\section{Evaluation Metrics}
+Metrics come from the environment's counters or are computed from its event log.
+\begin{itemize}
+\item \textbf{Average and total waiting time} (timesteps): $\text{AvgWait}=\sum_i w_i/N_{\text{served}}$, where $w_i$ is how long train $i$ waited in the queue before allocation (0 if it was allocated in the step it was admitted).
+\item \textbf{Service rate:} $N_{\text{served}}/N_{\text{trains}}\times100\%$.
+\item \textbf{Invalid actions:} claims on an empty queue slot, plus claims by a conflict winner that is incompatible with the train.
+\item \textbf{Platform conflicts:} losing claims when two or more free platforms pick the same queue slot in one step; \textbf{conflicts per allocation} is that count divided by trains served.
+\item \textbf{Episode length:} timesteps until termination. An episode ends only at the horizon, so the length equals the horizon in every run here and tells us nothing about differences between methods.
+\item \textbf{Platform utilization:} occupied platform-steps divided by $N_{\text{open}}\,T$, where each allocation occupies $d+1$ steps (busy through $t+d$ inclusive). When all trains are served this is the same for every method, so we report it as a load indicator.
+\item \textbf{Queue length statistics:} mean and maximum queue length at the start of each step.
+\item \textbf{Allocation concentration:} the Gini coefficient and the Herfindahl--Hirschman index $\text{HHI}=\sum_j p_j^2$ of the allocation shares $p_j$ across platforms, the number of platforms receiving at least one allocation, and the normalized Shannon entropy $-\sum_j p_j\ln p_j/\ln N$.
+\end{itemize}
+
+
+%==========================================================================
+\section{Results}
+
+\subsection{E1: Training Telemetry (RQ1)}
+Table~\ref{tab:train} and Fig.~\ref{fig:train} show the logged telemetry of one PPO run. Because $N_{\text{served}}=62$ at every point, each average wait is a total wait divided by 62 (34/62 at the first point, 1/62 at the last).
+
+\begin{table}[!t]
+\caption{E1 training telemetry (one run; one logged episode per row)}
+\label{tab:train}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}rrrrrr@{}}
+\toprule
+Step & Avg wait & Invalid & Confl. & Confl./srv. & Served \\
+\midrule
+24,888 & 0.5484 & 5,259 & 38 & 0.61 & 62 \\
+49,776 & 0.5323 & 5,162 & 44 & 0.71 & 62 \\
+74,664 & 0.2097 & 4,965 & 87 & 1.40 & 62 \\
+99,552 & 0.0968 & 4,658 & 103 & 1.66 & 62 \\
+124,440 & 0.0968 & 4,264 & 192 & 3.10 & 62 \\
+149,328 & 0.1129 & 3,821 & 307 & 4.95 & 62 \\
+174,216 & 0.1129 & 3,351 & 367 & 5.92 & 62 \\
+199,104 & 0.0484 & 2,753 & 357 & 5.76 & 62 \\
+223,992 & 0.0645 & 2,127 & 401 & 6.47 & 62 \\
+248,880 & 0.0323 & 1,303 & 379 & 6.11 & 62 \\
+273,768 & 0.0000 & 936 & 404 & 6.52 & 62 \\
+298,656 & 0.0161 & 639 & 377 & 6.08 & 62 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=\columnwidth,height=3.5cm,xlabel={},ylabel={Avg wait},
+  label style={font=\scriptsize},tick label style={font=\tiny},
+  xmin=0,xmax=310,ymin=0,ymax=0.65,grid=major,xticklabels={}]
+\addplot[thick,mark=*,mark size=1.2pt,orange!80!black] coordinates {
+(24.888,0.5484)(49.776,0.5323)(74.664,0.2097)(99.552,0.0968)(124.44,0.0968)(149.328,0.1129)
+(174.216,0.1129)(199.104,0.0484)(223.992,0.0645)(248.88,0.0323)(273.768,0.0)(298.656,0.0161)};
+\end{axis}
+\end{tikzpicture}\\[2pt]
+\begin{tikzpicture}
+\begin{axis}[width=\columnwidth,height=3.9cm,xlabel={Global step ($\times10^3$)},ylabel={Count per episode},
+  label style={font=\scriptsize},tick label style={font=\tiny},legend style={font=\tiny,at={(0.98,0.97)},anchor=north east},
+  xmin=0,xmax=310,ymin=0,ymax=5800,grid=major]
+\addplot[thick,mark=square*,mark size=1.2pt,red!70!black] coordinates {
+(24.888,5259)(49.776,5162)(74.664,4965)(99.552,4658)(124.44,4264)(149.328,3821)
+(174.216,3351)(199.104,2753)(223.992,2127)(248.88,1303)(273.768,936)(298.656,639)};
+\addlegendentry{Invalid actions}
+\addplot[thick,mark=triangle*,mark size=1.4pt,cyan!60!black] coordinates {
+(24.888,38)(49.776,44)(74.664,87)(99.552,103)(124.44,192)(149.328,307)
+(174.216,367)(199.104,357)(223.992,401)(248.88,379)(273.768,404)(298.656,377)};
+\addlegendentry{Conflicts}
+\end{axis}
+\end{tikzpicture}
+\caption{PPO training telemetry on the MGR-inspired scenario (values from Table~\ref{tab:train}). Top: average wait per train. Bottom: invalid actions and platform conflicts per logged episode.}
+\label{fig:train}
+\end{figure}
+
+The average wait falls from 0.5484 to 0.0161, mostly between global steps 49,776 and 99,552, but the fall is not monotone: 0.0968 rises to 0.1129 at 149,328, and 0 at 273,768 rises to 0.0161 at 298,656. Invalid actions fall at every logged point, from 5,259 to 639 (about 88\%), and trains served stays at 62. Conflicts do not fall. They climb from 38 to roughly 350--400 from step 174,216 onward, and conflicts per allocation go from 0.61 to about 6. On this single fixed schedule the policy clearly learns to avoid many invalid claims and to reduce waiting. The pairing of fewer invalid actions with more conflicts fits a shift from empty-slot claims (penalty $-0.5$) to claims on real but contested trains (penalty $-0.3$ when lost), but the telemetry cannot confirm that mechanism; ablation A5 is the intended test. Evidence for RQ1 is therefore supportive but rests on one run and one training schedule, and it says nothing about generalization.
+
+\subsection{E2: Deterministic Evaluation Rollout (RQ1)}
+\label{sec:rollout}
+Table~\ref{tab:rollout} reports one deterministic rollout of the trained model on the training schedule (seed 0). This is a separate evaluation, and its values are not the final training metrics. The two are not directly comparable, since the telemetry comes from the training process and the rollout uses deterministic action selection. Why the rollout wait (0.4032) is higher than the late-training values was not investigated.
+
+\begin{table}[!t]
+\caption{Deterministic evaluation rollout (single run, synthetic scenario)}
+\label{tab:rollout}
+\centering
+\footnotesize
+\begin{tabular}{@{}lr@{}}
+\toprule
+Metric & Value \\
+\midrule
+Total trains & 62 \\
+Trains served & 62 \\
+Service rate & $62/62\times100=100\%$ \\
+Average wait (timesteps) & 0.4032258065 \\
+Invalid actions & 0 \\
+Platform conflicts & 562 \\
+Episode length (timesteps) & 366 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The average wait corresponds to a total wait of 25 timesteps. Of the 62 trains, 54 were allocated with zero wait, and the longest wait was 9 timesteps. Waiting fell mostly on suburban services (24 of the 25 timesteps); express and premium trains accounted for 1.
+
+\subsection{E3: Baseline Comparison (RQ2)}
+Table~\ref{tab:base} compares the PPO rollout with the baselines on the identical schedule (seed 0), and Table~\ref{tab:base30} gives baseline means over 30 scenario seeds. The PPO row is a single supplied episode; no multi-seed PPO result exists.
+
+\begin{table}[!t]
+\caption{E3: methods on the identical seed-0 schedule (single episode each)}
+\label{tab:base}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+Method & Avg & Total & Inv. & Conf. & Util. & Queue & Queue & Gini \\
+ & wait & wait & & & & mean & max & \\
+\midrule
+FCFS & 0.000 & 0 & 0 & 0 & 0.087 & 0.17 & 2 & 0.869 \\
+Priority-First & 0.000 & 0 & 0 & 0 & 0.087 & 0.17 & 2 & 0.869 \\
+Best-Fit & 0.000 & 0 & 0 & 0 & 0.087 & 0.17 & 2 & 0.854 \\
+Indep.\ Greedy & 0.016 & 1 & 0 & 839 & 0.087 & 0.17 & 2 & 0.869 \\
+PPO (E2) & 0.403 & 25 & 0 & 562 & 0.087 & 0.24 & 2 & 0.863 \\
+\bottomrule
+\end{tabular}
+\\[2pt]
+\footnotesize All methods serve 62/62 trains (service rate 100\%); episode length is 366 for all.
+\end{table}
+
+\begin{table}[!t]
+\caption{E3: baselines over 30 scenario seeds (mean $\pm$ SD); all serve 100\% of trains}
+\label{tab:base30}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Method & Avg wait & Confl. & Util. & Used \\
+\midrule
+FCFS & $0.000\pm0.000$ & 0 & $0.090\pm0.004$ & $4.2\pm0.6$ \\
+Priority-First & $0.000\pm0.000$ & 0 & $0.090\pm0.004$ & $4.2\pm0.6$ \\
+Best-Fit & $0.000\pm0.000$ & 0 & $0.090\pm0.004$ & $5.8\pm0.4$ \\
+Indep.\ Greedy & $0.016\pm0.015$ & $818.5\pm18.4$ & $0.090\pm0.004$ & $4.8\pm0.7$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+All three centralized baselines reach zero waiting time, zero invalid actions and 100\% service on each of the 30 schedules. Overall utilization is about 9\% and the mean queue length is below 0.2, so the scenario is far from filling the terminal. Under these conditions the PPO rollout (average wait 0.403, total wait 25) does not beat any baseline. On this schedule it waits longer than FCFS, Priority-First and Best-Fit, and longer than Independent Greedy (0.016), although its conflict count (562) is lower than that of the uncoordinated Independent Greedy rule (839). We find no measurable benefit of PPO over simple allocation here. The lightly loaded scenario also cannot tell the methods apart, so this is not evidence \emph{against} learned allocation under heavier load; that would need E6. The late-training telemetry value (0.0161) happens to equal the Independent Greedy value on this schedule, but the comparison is not like for like because the telemetry is not a deterministic evaluation. Priority-First and FCFS coincide in this regime because the queue rarely holds more than one train.
+
+\subsection{E4: Conflict and Allocation Behavior}
+\label{sec:behavior}
+We reconstructed claim events from the rollout log, counting each allocation as a won claim and each conflict event as a lost claim. The log contains no empty-slot or incompatible claims (invalid actions are zero). Fig.~\ref{fig:claims} shows claims per platform (the platform classes appear in Fig.~\ref{fig:layout}), and Table~\ref{tab:behavior} summarizes the concentration measures.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[ybar stacked,width=\columnwidth,height=4.4cm,
+  symbolic x coords={1,2A,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17},xtick=data,
+  x tick label style={font=\tiny},tick label style={font=\tiny},label style={font=\scriptsize},
+  xlabel={Platform label},ylabel={Claims in rollout},ymin=0,ymax=75,bar width=4.5pt,enlarge x limits=0.05,
+  legend style={font=\tiny,at={(0.5,1.02)},anchor=south,legend columns=2},grid=major]
+\addplot[fill=green!55!black,draw=none] coordinates {(1,31)(2A,0)(3,21)(4,10)(5,0)(6,0)(7,0)(8,0)(9,0)(10,0)(11,0)(12,0)(13,0)(14,0)(15,0)(16,0)(17,0)};
+\addplot[fill=red!65,draw=none] coordinates {(1,0)(2A,0)(3,22)(4,44)(5,62)(6,62)(7,62)(8,62)(9,62)(10,62)(11,62)(12,62)(13,0)(14,0)(15,0)(16,0)(17,0)};
+\legend{Won (allocations),Lost (conflicts)}
+\end{axis}
+\end{tikzpicture}
+\caption{E4: claims per platform in the deterministic rollout (from the event log). Platforms 5--12 claimed at every one of the 62 allocation steps and won none; platforms 2A and 13--17 logged no claims.}
+\label{fig:claims}
+\end{figure}
+
+\begin{table}[!t]
+\caption{E4: claim and allocation statistics of the deterministic rollout}
+\label{tab:behavior}
+\centering
+\footnotesize
+\begin{tabular}{@{}lr@{}}
+\toprule
+Quantity & Value \\
+\midrule
+Allocations / distinct steps & 62 / 62 \\
+Conflicts (lost claims) & 562 \\
+Conflicts per allocation & 9.06 \\
+Steps won by lowest claimant ID & 62/62 \\
+Platforms with $\ge1$ allocation & 3 of 17 \\
+Allocation shares (labels 1 / 3 / 4) & 31 / 21 / 10 \\
+Gini of allocation counts & 0.863 \\
+HHI (equal shares: 0.059) & 0.391 \\
+Normalized entropy & 0.356 \\
+Conflict penalty ($562\times0.3$) & $-168.6$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+At every allocation step between 8 and 10 platforms lost the claim (8 at 14 steps, 9 at 30, 10 at 18), and the winner was always the claimant with the lowest identifier, as the rule dictates. Platforms 5--12 each claimed at all 62 steps and never won, and each loss cost them $-0.3$. Allocations landed on only three platforms (labels 1, 3, 4), and never more than one train per step. The Gini coefficient of 0.863 is close to that of the lowest-identifier-first baselines (0.869 for FCFS), and at roughly 9\% utilization any rule that prefers low identifiers produces this kind of concentration, so concentration alone does not point to a learning defect. The more telling observation is a different one: most platforms claim the same train as everyone else, are turned down by the environment, and repeat the claim without adapting despite the penalty. Because the training reward sums over agents, the policy pays roughly $9\times0.3\approx2.7$ in conflict penalties per allocation step in the rollout, against a maximum individual allocation reward of 1.5. The data do not show why the policy keeps making these claims. Weak differentiation between platforms in the shared network's outputs, difficulty with credit assignment in the summed reward, and too little training are all compatible with what we see, but we tested none of them. Ablations A3 and A5 and a counterfactual with a randomized tie-break are the intended tests.
+
+\emph{Learned versus imposed coordination.} The environment's conflict resolution, which hands a contested train to the lowest-identifier claimant, is what guarantees that each train is allocated exactly once and that all 62 trains are served. The rollout does not show decentralized coordination learned by the policy: under conflict-free coordination the 562 conflicts would not occur, and the allocation pattern matches the tie-break order. The evidence fits coordination imposed by the environment rather than learned, and it does not establish effective decentralized coordination.
+
+\subsection{E6 Reference: Baselines Under Perturbations}
+Table~\ref{tab:stress} gives executed baseline results on perturbed scenarios (30 seeds, mean $\pm$ SD). They serve as the reference for PPO in E6. The PPO column is empty because that experiment was not run.
+
+\begin{table*}[!t]
+\caption{E6 reference: baselines on perturbed schedules (30 scenario seeds). Each cell: avg wait / service rate. PPO was not evaluated (n/r = not run).}
+\label{tab:stress}
+\centering
+\scriptsize
+\begin{tabularx}{\textwidth}{@{}l X X X X c@{}}
+\toprule
+Condition & FCFS & Priority-First & Best-Fit & Indep.\ Greedy (conflicts) & PPO \\
+\midrule
+Base (seeds 0--29) & $0.000\pm0.000$ / 1.000 & $0.000\pm0.000$ / 1.000 & $0.000\pm0.000$ / 1.000 & $0.016\pm0.015$ / 1.000 (819) & \textit{n/r} \\
+Density $f{=}0.5$ & $0.000\pm0.000$ / 1.000 & $0.000\pm0.000$ / 1.000 & $0.000\pm0.000$ / 1.000 & $0.042\pm0.024$ / 1.000 (717) & \textit{n/r} \\
+Dwell $\times1.5$ & $0.000\pm0.000$ / 1.000 & $0.000\pm0.000$ / 1.000 & $0.000\pm0.000$ / 1.000 & $0.016\pm0.015$ / 1.000 (777) & \textit{n/r} \\
+Delay $U\{0..5\}$ & $0.000\pm0.000$ / 1.000 & $0.000\pm0.000$ / 1.000 & $0.000\pm0.000$ / 1.000 & $0.017\pm0.013$ / 1.000 (818) & \textit{n/r} \\
+Closure: platforms 1,3--7 & $0.000\pm0.000$ / 1.000 & $0.000\pm0.000$ / 1.000 & $0.000\pm0.000$ / 1.000 & $0.016\pm0.015$ / 1.000 (456) & \textit{n/r} \\
+$f{=}0.15$, dwell $\times3$ & $9.01\pm0.93$ / $0.941\pm0.034$ & $11.07\pm1.17$ / $0.898\pm0.035$ & $9.01\pm0.92$ / $0.939\pm0.032$ & $10.00\pm0.88$ / $0.926\pm0.030$ (128) & \textit{n/r} \\
+$f{=}0.15$, dwell $\times3$, closure & $18.98\pm1.59$ / $0.710\pm0.032$ & $22.29\pm1.91$ / $0.654\pm0.026$ & $18.98\pm1.69$ / $0.706\pm0.031$ & $19.30\pm1.52$ / $0.705\pm0.034$ (46) & \textit{n/r} \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+Moderate perturbations leave the terminal under-loaded and the baselines unaffected. Waiting and unserved trains appear only when dense arrivals are combined with long dwell times, and in that regime trains arriving to a full queue are lost. There Priority-First does worse than FCFS and Best-Fit on both waiting time and service rate, which suggests that strict priority ordering can hurt the many low-priority suburban services in this scenario. These perturbed scenarios give a regime in which methods can be told apart, which the base scenario does not.
+
+\subsection{E5: Reward Ablation (RQ3)}
+Table~\ref{tab:abl} lists the planned ablations. Only A1 has a value, and it is the single supplied rollout, not a multi-seed mean. No conclusion about the importance of any reward component can be drawn.
+
+\begin{table}[!t]
+\caption{E5: reward ablation (n/r = not run)}
+\label{tab:abl}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}p{2.1cm}p{1.6cm}rrrr@{}}
+\toprule
+Config. & Tests & Avg wait & Service & Conf. & Invalid \\
+\midrule
+A1 full$^\dagger$ & reference & 0.403 & 100\% & 562 & 0 \\
+A2 no priority bonus & priority handling & \textit{n/r} & \textit{n/r} & \textit{n/r} & \textit{n/r} \\
+A3 no shared term & queue clearance & \textit{n/r} & \textit{n/r} & \textit{n/r} & \textit{n/r} \\
+A4 no length factor & best-fit placement & \textit{n/r} & \textit{n/r} & \textit{n/r} & \textit{n/r} \\
+A5 no conflict penalty & redundant claims & \textit{n/r} & \textit{n/r} & \textit{n/r} & \textit{n/r} \\
+\bottomrule
+\end{tabular}
+\\[2pt]
+\footnotesize $^\dagger$ Single supplied rollout (seed 0), not a mean over runs.
+\end{table}
+
+\subsection{Evidence Status per Research Question}
+\label{sec:rqsummary}
+\begin{table}[!t]
+\caption{Support for the research questions}
+\label{tab:rqsummary}
+\centering
+\footnotesize
+\begin{tabularx}{\columnwidth}{@{}l X@{}}
+\toprule
+RQ & Status of evidence \\
+\midrule
+RQ1 & Supported by one run on one schedule: wait and invalid actions decrease; conflicts increase; no multi-seed statistics. \\
+RQ2 & Partially addressed: on seed 0 the PPO rollout is not better than any centralized baseline; scenario under-loaded; no multi-seed PPO. A documented single-seed benchmark on a later real-timetable version also shows small differences between methods (Section~\ref{sec:ext}). \\
+RQ3 & Not addressed; protocol and code provided. \\
+RQ4 & Not addressed for PPO; baseline reference under perturbations provided. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[x=0.64cm,y=1cm,font=\tiny]
+\foreach \l [count=\i from 0] in {1,2A,3,4,5,6,7,8,9,10,11,12} {
+  \pgfmathsetmacro{\fillc}{ifthenelse(\i==0||\i==2||\i==3,40,0)}
+  \ifnum\i=1
+    \draw[fill=yellow!35] (\i,0) rectangle (\i+0.85,0.7) node[midway]{\l};
+  \else
+    \ifnum\i=0 \draw[fill=green!40] (\i,0) rectangle (\i+0.85,0.7) node[midway]{\l};\fi
+    \ifnum\i=2 \draw[fill=green!40] (\i,0) rectangle (\i+0.85,0.7) node[midway]{\l};\fi
+    \ifnum\i=3 \draw[fill=green!40] (\i,0) rectangle (\i+0.85,0.7) node[midway]{\l};\fi
+    \ifnum\i>3 \draw[fill=blue!8] (\i,0) rectangle (\i+0.85,0.7) node[midway]{\l};\fi
+  \fi
+}
+\foreach \l [count=\i from 0] in {13,14,15,16,17} {
+  \draw[fill=blue!8] (\i+3.5,-1) rectangle (\i+4.35,-0.3) node[midway]{\l};
+}
+\node[anchor=east] at (-0.1,0.35) {Main};
+\node[anchor=east] at (3.3,-0.65) {Suburban};
+\node[font=\tiny,anchor=west] at (0,-1.45) {\textcolor{green!50!black}{$\blacksquare$} used in rollout (1: 31, 3: 21, 4: 10)};
+\node[font=\tiny,anchor=west] at (0,-1.85) {\textcolor{yellow!70!black}{$\blacksquare$} short bay 2A (unused)};
+\end{tikzpicture}
+\caption{Platform-class schematic of the MGR Chennai Central--inspired scenario (12 main platforms including bay 2A, 5 suburban platforms), annotated with the allocations of the deterministic rollout. This is a class-level schematic, not a track-accurate layout.}
+\label{fig:layout}
+\end{figure}
+
+\section{Live Inference and Visualization Layer}
+\cf{live\_runner.py} loads the saved PPO model, builds the MGR-inspired scenario and runs the environment continuously in a background thread (3 steps per second by default), choosing actions deterministically from the flattened observation. When an episode ends it resets with the next integer seed, so the process never stops. It keeps a rolling event log together with episode and cumulative figures (waiting time, served, conflicts, invalid actions), and it exposes a thread-safe snapshot that holds platform occupancy, the queue, upcoming arrivals, recent allocation and conflict events and section-level utilization.
+
+\cf{app.py} is a FastAPI server. It returns the snapshot at \cf{/api/state}, streams it over a WebSocket at about 0.3\,s intervals, and serves three pages: a station board (\cf{/station}), a signal-style schematic (\cf{/signals}) and an operations dashboard (\cf{/dashboard}). According to the project documentation, the signal view reflects platform occupancy and not real block signaling, and the environment contains no signaling or interlocking model. The layer shows how a trained policy can be hooked up to a monitoring front end. It is a visualization and demonstration setup, not a production railway control system, and we report no results from live runs. The documentation also describes a benchmark page and operator controls in a later version (Section~\ref{sec:ext}).
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[
+  node distance=0.45cm,
+  b/.style={draw,rounded corners=2pt,align=center,font=\scriptsize,minimum height=0.75cm,text width=3.6cm,fill=green!8},
+  arr/.style={-{Stealth[length=1.8mm]},thick}]
+\node[b] (m) {Saved PPO policy\\\cf{ppo\_terminus.zip}};
+\node[b,below=of m] (r) {\cf{LiveRunner} thread: env step $\to$ events\\(new seed each episode)};
+\node[b,below=of r] (s) {Locked snapshot\\platforms, queue, arrivals, KPIs};
+\node[b,below=of s] (f) {FastAPI: \cf{/api/state}, \cf{/ws},\\\cf{/station}, \cf{/signals}, \cf{/dashboard}};
+\node[b,below=of f,fill=orange!10] (v) {Browser views};
+\draw[arr] (m)--(r); \draw[arr] (r)--(s); \draw[arr] (s)--(f); \draw[arr] (f)--(v);
+\end{tikzpicture}
+\caption{Live inference architecture: the trained policy is stepped against the environment in a background thread, and the resulting state is streamed to browser-based views.}
+\label{fig:live}
+\end{figure}
+%==========================================================================
+\section{Extended System Components Described in the Project Documentation}
+\label{sec:ext}
+The updated project documentation describes a later version of the system that extends the environment and live layer used for E1--E4. The source for these extensions (the matcher, rule engine, delay adapter and benchmark engine), their data files and the benchmark output were not part of the material behind this paper's experiments. We therefore report them as documented, state where the information comes from, and did not re-run them. The environment, telemetry and rollout analyzed in Sections~\ref{sec:design}--\ref{sec:behavior} are not affected by this section. Table~\ref{tab:components} lists the documented components and says which of them we could inspect. A search of the supplied source files found no matcher, rule-engine, delay-adapter or benchmark code, and no hook for any of them in \cf{terminal\_env.py}, so none of them took part in the experiments reported in Sections~\ref{sec:design}--\ref{sec:behavior}.
+
+\begin{table*}[!t]
+\caption{Components named in the project documentation and their status in this study}
+\label{tab:components}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}p{3.1cm}p{3.6cm}p{5.4cm}p{4.7cm}@{}}
+\toprule
+Component & File (as documented) & Role & Status here \\
+\midrule
+Platform-agent environment & \cf{terminal\_env.py}, \cf{config.py} & PettingZoo environment, claims, rewards, scenarios & supplied; used in E1--E4 \\
+Multi-agent adapter & \cf{multiagent\_adapter.py} & flatten observations, split actions & supplied; used in E1--E4 \\
+Shared PPO training & \cf{train.py}, \cf{callbacks.py} & Stable-Baselines3 PPO, metric logging & \cf{train.py} supplied; \cf{callbacks.py} not supplied \\
+Live runner and server & \cf{live\_runner.py}, \cf{app.py} & background inference, FastAPI and WebSocket state stream & supplied (earlier version); no live results reported \\
+Bipartite matcher & \cf{bipartite\_matcher.py} & maximum-weight matching of free platforms to waiting trains & not supplied; documented only \\
+Rule engine & \cf{rule\_engine.py} & simulated audit against operating rules & not supplied; not invoked in E1--E4 \\
+Delay adapter & \cf{live\_ntes\_adapter.py} & live and historical delay offsets & not supplied; not used in E1--E4 \\
+Benchmark engine & \cf{benchmark.py} & five-method comparison on the real-timetable scenario & not supplied; figures documented only \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Real-Timetable Scenario and Delay Ingestion}
+The documentation names a scenario, \cf{mgr\_chennai\_central\_real}, that loads a full MGR Chennai Central timetable from a spreadsheet: 288 trains over a horizon equivalent to 24 hours, with originating mail and express rakes (60--90 minute preparation interval), terminating rakes (35--50 minute turnaround interval), premium expresses and frequent Moore Market Complex suburban EMU services. For delays it describes two sources. A delay adapter (\cf{LiveNTESAdapter}) can query a third-party railway-information API for live running status and keeps each answer in an in-memory cache for 15 minutes. If no API key is configured or the rate limit is exceeded, it falls back to empirical delay distributions built from historical delay spreadsheets. Either way, the resulting offsets are applied to the arrival times of trains entering the simulated queue, and the documentation says the live runner can use them to trigger rescheduling. The data mentioned in this paper therefore fall into five groups that must be kept apart:
+\begin{enumerate}
+\item the seeded synthetic generator behind E1--E4 (62 generated trains, no real timetable);
+\item the real timetable spreadsheet of the later scenario;
+\item the historical delay spreadsheets;
+\item the optional external live running-status feed;
+\item simulated outcomes that the environment produces from any of the above.
+\end{enumerate}
+Groups 2--4 were not available to us, and we did not examine their provenance or licensing. Nothing in the supplied material shows that the PPO policy was trained on groups 2--4: the E1 telemetry comes from the 62-train synthetic scenario, and no training log for the real-timetable scenario was supplied. E1--E4 therefore say nothing about that scenario.
+
+\subsection{Operational-Rule and Infrastructure Extensions}
+The documented station model has the 17-platform layout of Section~\ref{sec:design}: platforms 1 and 3--12 long, the short bay 2A, and platforms 13--17 medium, all electrified. It adds three approach-throat interlocking corridors (north throat for platforms 1--6 including 2A, south throat for platforms 7--12, suburban throat for platforms 13--17), shunting of rakes to a yard with pit lines for maintenance and cleaning, and section segregation (suburban services limited to platforms 13--17, express services to platforms 1--12). The documentation describes this as an accurate model of the station. We read it as a structural approximation that has not been validated against station records, and not as a digital twin.
+
+The documentation also describes a rule engine (\cf{StationRuleEngine}) that audits allocations tick by tick against codified Indian Railways General and Subsidiary Rules. Its listed checks cover line clear and bell authorization, platform berthing and fouling clearance, crossing procedures with a 15\,km/h speed limit, and passenger-crossing priority at single-line stations, each with a penalty between $-10$ and $-25$ and a running rule-compliance rate. We treat it as a simulated rule audit. Nothing we were given shows that its rule definitions match the official rules, that it was independently validated, or that it was invoked in any reported experiment, and a compliance rate is an audit metric, not a safety guarantee. None of these extensions exists in the environment version used for E1--E4 (Section~\ref{sec:limits}); in the rollout, suburban services sit on main-terminal platforms, which the segregation rule would forbid.
+
+\subsection{Bipartite-Matching Coordination}
+To remove bidding conflicts, the documentation describes a maximum-weight bipartite matching between the set $U$ of free platforms and the set $V$ of waiting trains, with edge weights
+\begin{equation}
+\begin{split}
+W(u,v)={}&W_{\text{prio}}(v)+0.8\,t_{\text{wait}}(v)\\
+&+W_{\text{fit}}(u,v)-2.0\,\mathbf{1}_{\text{throat locked}},
+\end{split}
+\end{equation}
+solved with the Kuhn--Munkres (Hungarian) algorithm \cite{kuhn1955,munkres1957} through a standard library routine in $O(|V|^3)$ time, plus a function that turns the joint proposals of the PPO policy into a conflict-free assignment. The documentation says $W_{\text{prio}}$, $W_{\text{fit}}$ and the contention term reflect train priority, length fit and throat contention, but it does not give them numerically. This layer would replace the lowest-identifier tie-break as the coordination mechanism, which fits the finding of Section~\ref{sec:behavior} that conflicts persist under the raw policy. The matching step is a deterministic optimization routine, not a learned model. The documentation uses it in two roles: as a stand-alone dispatch method (row 2-A of its benchmark) and as a step that resolves the joint proposals of the PPO policy, through a function named \cf{coordinate\_marl\_actions} (row 2-B). Without the source we cannot confirm how either role is implemented, and we do not describe the second as part of the PPO policy. The documentation reports no platform-claim conflict counts for the raw policy on this scenario.
+
+\subsection{Documented Five-Method Benchmark}
+The documentation reports a benchmark of five dispatch methods on the real-timetable scenario with seed 42 (Table~\ref{tab:docbench}): FCFS, a priority dispatcher, greedy best-fit, bipartite matching and a ``coordinated MARL policy,'' which the documentation describes as the PPO policy resolved through the matching layer. Every method serves 288 of 288 trains and reports the same rule compliance (50.0\%) and platform utilization (46.8\%). The minute values work out to roughly two minutes per tick. The documentation says the figures come from its benchmark engine and are written to a results file; neither the engine nor that file was supplied, so the numbers cannot be traced to logs.
+
+\begin{table}[!t]
+\caption{Documented benchmark on the real-timetable scenario (seed 42, 288 trains; as reported by the project, not re-executed)}
+\label{tab:docbench}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Method & Avg wait & Avg wait & Max wait & Throat \\
+ & (ticks) & (min) & (min) & confl. \\
+\midrule
+FCFS & 1.03 & 2.1 & 42.0 & 27 \\
+Priority dispatcher & 1.03 & 2.1 & 42.0 & 27 \\
+Greedy best-fit & 1.02 & 2.0 & 42.0 & 27 \\
+Bipartite matching & 0.95 & 1.9 & 34.0 & 28 \\
+Coordinated MARL & 1.01 & 2.0 & 42.0 & 29 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Bipartite matching has the lowest average wait (0.95 ticks against 1.01--1.03) and the lowest maximum wait (34 against 42 minutes). The differences are small and come from one seed without variance estimates, so the evidence does not show that any method is better. Identical compliance and utilization values cannot separate the methods, and the throat-conflict count (27--29) measures something different from the platform-claim conflicts of Section~\ref{sec:behavior}; we could not check its definition. The coordinated-MARL row is within about 2\% of FCFS in average wait. That matches E3, where simple rules were competitive with the learned policy, but the scenarios differ (utilization 46.8\% against about 9\%), so do the environment versions, and the benchmark does not evaluate the raw shared PPO policy. The two sets of results therefore cannot be combined.
+
+\subsection{Control-Room Interfaces}
+The documentation lists four browser surfaces served by the FastAPI backend from a WebSocket state stream (about every 300\,ms) and a REST snapshot: a station board (platform bays, dwell countdowns, waiting queue, yard status), a signaling and interlocking schematic (throat occupancy locks, signal heads, contention log), an operations dashboard (throughput, waiting time, utilization split by main and suburban platforms, rule-compliance gauge) and a benchmark page with comparative charts. The station board carries operator controls for simulated emergency electrification blocks, priority-train injection and simulation speed. These are interface features of a demonstration system. The signal view shows platform and throat occupancy, not a certified signaling system, and we did not evaluate any of the controls.
+
+\subsection{Discrepancies Between the Documentation and the Supplied Artifacts}
+\label{sec:discrepancy}
+We compared the documentation with the supplied code, logs and telemetry and found the following differences, which we have not resolved by guessing.
+\begin{itemize}
+\item \textbf{Section segregation:} documented as enforced; in the supplied environment the section label is display-only, and the rollout places all 46 suburban services on main-terminal platforms.
+\item \textbf{Policy description:} the documentation speaks of decentralized agents with tied-weight inference. The supplied code trains one network on the joint observation (Section~\ref{sec:shared}), and we follow the code.
+\item \textbf{Training scenario and length:} the documentation's example commands train on the real-timetable scenario for 40{,}000--50{,}000 steps, while the E1 telemetry comes from the 62-train synthetic scenario and runs to 298{,}656 steps.
+\item \textbf{Coordinated MARL row:} documented as PPO resolved through the matching layer, so it is not the raw policy evaluated in E2.
+\item \textbf{Identical benchmark columns:} rule compliance (50.0\%) and utilization (46.8\%) are the same for all five methods, and the documentation does not explain this.
+\item \textbf{Wording:} the documentation uses terms such as accurate model, safety and regulatory compliance, and autonomous dispatch. We do not adopt them, because the evidence supports a simulated, unvalidated model.
+\end{itemize}
+Re-running the documented benchmark would need the matcher, rule engine, delay adapter and benchmark sources, the timetable and delay spreadsheets, the trained model, and optionally an API key; none of these were supplied.
+
+%==========================================================================
+\section{Discussion}
+
+\subsection{Interpretation}
+Three findings stand out. First, the formulation is learnable in a narrow sense: invalid actions and waiting both drop over training on a fixed synthetic schedule. Second, in the lightly loaded scenario used here learning is not needed for good waiting times, since simple dispatching rules reach zero waiting. The scenario therefore shows no value from learning, and the PPO rollout does not beat the rules. Third, the learned behavior is dominated by many platforms making the same claim at once, with the environment settling the outcome. Taken together, the main open problem in this formulation looks less like feasibility and more like whether the policy can learn to tell platforms apart, avoid futile claims, and keep an advantage under load. Our experiments fit this reading but do not prove it.
+
+\subsection{Strengths}
+The formulation makes platform constraints and priority explicit, keeps the number of agents and the observation size fixed through padding, and runs end to end from environment to live inference. The environment exposes counters and an event log that made the behavior analysis above possible, and the supplement includes a perturbation and ablation harness.
+
+\subsection{Limitations}
+\label{sec:limits}
+\begin{itemize}
+\item The scenario is synthetic and lightly loaded (about 9\% utilization). No real timetable or operational data were used, and the scenario cannot separate the methods.
+\item PPO has one training run and one deterministic episode on the training schedule. There are no multi-seed statistics, unseen-schedule results, ablation results or confidence intervals. We did not run the reward ablations, multi-seed training or generalization experiments because the trained model file was unavailable and the computing environment lacked the needed deep-learning libraries.
+\item The PPO-versus-baseline comparison on seed 0 uses a single PPO episode and centralized baselines with privileged information.
+\item Conflict resolution is a simple lowest-identifier rule, and conflicts stay high (562 in the rollout; roughly 350--400 in late training episodes).
+\item The turnaround buffer is stored but does not gate platform availability in the free/busy test. Constraints are limited to length and electrification, and the section label is not enforced in the environment version used for E1--E4.
+\item A train that arrives to a full queue is lost from the observed queue. This affects the heavily perturbed baseline runs, not the reported PPO runs.
+\item The environment version used for E1--E4 has no signaling, interlocking, approach-track or crew model. The documentation describes throat-interlocking, pit-line and rule-audit components in a later version whose source was not part of the evaluated material. There is no real-world deployment validation.
+\item The documented real-timetable benchmark is a single seed without variance estimates. We did not re-run it, and it relies on timetable and delay data and on code (benchmark engine, matcher, rule engine, delay adapter) that we did not examine. The documentation and the supplied code correspond to different system versions, so E1--E4 and the documented benchmark cannot be compared directly.
+\item The policy is one centralized network over a flattened joint observation, so its input size grows with the number of platforms.
+\end{itemize}
+
+\subsection{Required and Future Experiments}
+Several experiments are still required. They are specified in \cf{run\_ppo\_experiments.py} but have not been executed: (i) PPO for A1--A5 over five training seeds with 300{,}000 steps each, reported as mean $\pm$ SD; (ii) deterministic evaluation of every trained model on 30 unseen schedule seeds and on the perturbed conditions of Table~\ref{tab:stress}; (iii) a randomized tie-break counterfactual and a claim-broadcast observation, to test learned against imposed coordination; and (iv) scenarios with denser traffic, so that the methods can be separated. Beyond these, further directions that are not implemented or not evaluated here include independent re-execution of the documented real-timetable benchmark with several seeds and with the PPO policy evaluated without the matching layer; MILP or constraint-programming baselines; MAPPO and QMIX comparisons; centralized training with decentralized execution; enforcing turnaround buffers; validating the documented rule-audit and throat-interlocking models against official working rules; evaluating the documented delay ingestion and disruption handling; explainable recommendations; testing the documented operator controls with dispatchers; and safety-constrained RL.
+
+%==========================================================================
+\section{Conclusion}
+We formulated railway terminal platform allocation as a cooperative multi-agent problem with platforms as agents, built it as an environment with a shared-policy PPO training pipeline, and examined how it behaves. In one training run waiting time and invalid actions fell, and a deterministic rollout served all 62 synthetic trains with no invalid actions. In this lightly loaded scenario, though, simple dispatching rules reach zero waiting time, so we cannot claim a benefit of PPO, and the 562 conflicts together with the claim pattern suggest that the environment's tie-breaking, not the policy, supplies the coordination. The project documentation describes later extensions (real timetable, rule audit, bipartite coordination); its reported single-seed benchmark shows only small differences between methods and still needs independent evaluation. The work is a proof-of-concept formulation with an honest empirical baseline. Before anything can be said about the value of the learned policy, its robustness or its fit for operations, the reward ablations, multi-seed training and generalization experiments, for which we provide protocols and code, have to be run.
+
+
+\begin{thebibliography}{99}
+\bibitem{caprara2007} A.~Caprara, L.~Kroon, M.~Monaci, M.~Peeters, and P.~Toth, ``Passenger railway optimization,'' in \emph{Handbooks in Operations Research and Management Science}, vol.~14, C.~Barnhart and G.~Laporte, Eds. Amsterdam, The Netherlands: Elsevier, 2007, pp.~129--187.
+\bibitem{corman2015} F.~Corman and L.~Meng, ``A review of online dynamic models and algorithms for railway traffic management,'' \emph{IEEE Trans. Intell. Transp. Syst.}, vol.~16, no.~3, pp.~1274--1284, Jun. 2015.
+\bibitem{sutton2018} R.~S. Sutton and A.~G. Barto, \emph{Reinforcement Learning: An Introduction}, 2nd~ed. Cambridge, MA, USA: MIT Press, 2018.
+\bibitem{zhang2021} K.~Zhang, Z.~Yang, and T.~Ba\c{s}ar, ``Multi-agent reinforcement learning: A selective overview of theories and algorithms,'' in \emph{Handbook of Reinforcement Learning and Control}. Cham, Switzerland: Springer, 2021, pp.~321--384.
+\bibitem{carey2003} M.~Carey and S.~Carville, ``Scheduling and platforming trains at busy complex stations,'' \emph{Transp. Res. A, Policy Pract.}, vol.~37, no.~3, pp.~195--224, Mar. 2003.
+\bibitem{zwaneveld1996} P.~J. Zwaneveld, L.~G. Kroon, H.~E. Romeijn, M.~Salomon, S.~Dauz\`ere-P\'er\`es, S.~P.~M. van Hoesel, and H.~W. Ambergen, ``Routing trains through railway stations: Model formulation and algorithms,'' \emph{Transp. Sci.}, vol.~30, no.~3, pp.~181--194, Aug. 1996.
+\bibitem{cordeau1998} J.-F. Cordeau, P.~Toth, and D.~Vigo, ``A survey of optimization models for train routing and scheduling,'' \emph{Transp. Sci.}, vol.~32, no.~4, pp.~380--404, Nov. 1998.
+\bibitem{khadilkar2019} H.~Khadilkar, ``A scalable reinforcement learning algorithm for scheduling railway lines,'' \emph{IEEE Trans. Intell. Transp. Syst.}, vol.~20, no.~2, pp.~727--736, Feb. 2019.
+\bibitem{semrov2016} D.~\v{S}emrov, R.~Marsetic, M.~\v{Z}ura, L.~Todorovski, and A.~Srdic, ``Reinforcement learning approach for train rescheduling on a single-track railway,'' \emph{Transp. Res. B, Methodol.}, vol.~86, pp.~250--267, Apr. 2016.
+\bibitem{mohanty2020} S.~Mohanty \emph{et al.}, ``Flatland-RL: Multi-agent reinforcement learning on trains,'' arXiv:2012.05893, 2020.
+\bibitem{gupta2017} J.~K. Gupta, M.~Egorov, and M.~Kochenderfer, ``Cooperative multi-agent control using deep reinforcement learning,'' in \emph{Autonomous Agents and Multiagent Systems (AAMAS Workshops)}, ser. LNCS, vol.~10642. Cham, Switzerland: Springer, 2017, pp.~66--83.
+\bibitem{terry2020} J.~K. Terry, N.~Grammel, S.~Son, B.~Black, and A.~Agrawal, ``Revisiting parameter sharing in multi-agent deep reinforcement learning,'' arXiv:2005.13625, 2020.
+\bibitem{lowe2017} R.~Lowe, Y.~Wu, A.~Tamar, J.~Harb, P.~Abbeel, and I.~Mordatch, ``Multi-agent actor-critic for mixed cooperative-competitive environments,'' in \emph{Proc. Adv. Neural Inf. Process. Syst. (NeurIPS)}, vol.~30, 2017.
+\bibitem{foerster2018} J.~Foerster, G.~Farquhar, T.~Afouras, N.~Nardelli, and S.~Whiteson, ``Counterfactual multi-agent policy gradients,'' in \emph{Proc. AAAI Conf. Artif. Intell.}, 2018, pp.~2974--2982.
+\bibitem{rashid2018} T.~Rashid, M.~Samvelyan, C.~Schroeder de Witt, G.~Farquhar, J.~Foerster, and S.~Whiteson, ``QMIX: Monotonic value function factorisation for deep multi-agent reinforcement learning,'' in \emph{Proc. Int. Conf. Mach. Learn. (ICML)}, PMLR~80, 2018, pp.~4295--4304.
+\bibitem{yu2022} C.~Yu, A.~Velu, E.~Vinitsky, J.~Gao, Y.~Wang, A.~Bayen, and Y.~Wu, ``The surprising effectiveness of PPO in cooperative multi-agent games,'' in \emph{Proc. Adv. Neural Inf. Process. Syst. (NeurIPS)}, vol.~35, 2022.
+\bibitem{terry2021} J.~K. Terry \emph{et al.}, ``PettingZoo: Gym for multi-agent reinforcement learning,'' in \emph{Proc. Adv. Neural Inf. Process. Syst. (NeurIPS)}, vol.~34, 2021, pp.~15032--15043.
+\bibitem{towers2024} M.~Towers \emph{et al.}, ``Gymnasium: A standard interface for reinforcement learning environments,'' arXiv:2407.17032, 2024.
+\bibitem{raffin2021} A.~Raffin, A.~Hill, A.~Gleave, A.~Kanervisto, M.~Ernestus, and N.~Dormann, ``Stable-Baselines3: Reliable reinforcement learning implementations,'' \emph{J. Mach. Learn. Res.}, vol.~22, no.~268, pp.~1--8, 2021.
+\bibitem{schulman2017} J.~Schulman, F.~Wolski, P.~Dhariwal, A.~Radford, and O.~Klimov, ``Proximal policy optimization algorithms,'' arXiv:1707.06347, 2017.
+\bibitem{kuhn1955} H.~W. Kuhn, ``The Hungarian method for the assignment problem,'' \emph{Naval Res. Logist. Quart.}, vol.~2, no.~1--2, pp.~83--97, Mar. 1955.
+\bibitem{munkres1957} J.~Munkres, ``Algorithms for the assignment and transportation problems,'' \emph{J. Soc. Ind. Appl. Math.}, vol.~5, no.~1, pp.~32--38, Mar. 1957.
+\end{thebibliography}
+
+\end{document}

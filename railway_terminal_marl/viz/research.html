@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Railway Terminal MARL Research Statement</title>
+  <style>
+    :root { --bg:#0a0e13; --panel:#10161d; --border:#1e2932; --text:#d7dee5; --dim:#91a0af; --amber:#ffb000; --cyan:#4fd1e8; }
+    body { margin:0; background:var(--bg); color:var(--text); font-family:Segoe UI, Arial, sans-serif; }
+    main { max-width:980px; margin:auto; padding:42px 22px 70px; }
+    h1,h2,h3 { color:var(--amber); }
+    h1 { border-bottom:1px solid var(--border); padding-bottom:14px; }
+    h2 { margin-top:38px; }
+    a { color:var(--cyan); }
+    .notice { border-left:4px solid var(--amber); background:var(--panel); padding:16px 18px; line-height:1.55; }
+    ul, ol { line-height:1.65; }
+    code { background:var(--panel); border:1px solid var(--border); border-radius:4px; padding:2px 5px; }
+    pre { background:#05070a; border:1px solid var(--border); border-radius:8px; padding:16px; overflow:auto; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Research Study: Coordinated Multi-Agent Platform Allocation for Railway Terminals</h1>
+  <p><strong>Document status:</strong> Research proposal and evidence framing<br>
+     <strong>Station context:</strong> MGR Chennai Central (MAS) simulation</p>
+
+  <div class="notice"><strong>Research scope.</strong> The environment, telemetry, timetable generator, and rule predicates are research artifacts. They are not operational railway validation and are not safety-certified.</div>
+
+  <h2>Hypothesis</h2>
+  <p>Explicit coordination of feasible platform-level actions will reduce waiting and conflicts relative to independent dispatch under unseen traffic and disruption scenarios. Maximum-weight matching is expected to provide a strong optimization baseline, while masked MAPPO should evaluate whether decentralized actors and a centralized critic improve transfer across held-out environments.</p>
+
+  <h2>Primary Contributions</h2>
+  <ol>
+    <li>A fixed-agent, 17-platform PettingZoo allocation formulation.</li>
+    <li>Lowest-ID, random, coordinated, and maximum-weight matching resolvers.</li>
+    <li>Centralized PPO, independent PPO, and MAPPO architecture separation.</li>
+    <li>Six traffic profiles with platform closures, cancellations, delays, and approach constraints.</li>
+    <li>Common held-out seeds and uncertainty-aware, paired statistical analysis.</li>
+    <li>Git, dependency, hardware, seed, hyperparameter, runtime, checkpoint, and scenario provenance.</li>
+  </ol>
+
+  <h2>Primary Outcomes</h2>
+  <ul>
+    <li>Average and maximum waiting time</li>
+    <li>Service completion and throughput</li>
+    <li>Invalid allocations and contention conflicts</li>
+    <li>Platform utilization and priority compliance</li>
+    <li>Convergence and computation time</li>
+  </ul>
+
+  <h2>Statistical Method</h2>
+  <p>Every candidate is paired with matching on the same held-out profile and scenario seed. The report includes bootstrap 95% confidence intervals, paired t-tests or Wilcoxon signed-rank tests, Holm correction, Cohen's dz, and convergence summaries.</p>
+
+  <h2>Reproducibility</h2>
+  <pre>python -m railway_terminal_marl.training.experiments --scenario moderate_traffic --seeds 11 22 33 44 55 --test-episodes 15 --timesteps 50000 --include-other-architectures</pre>
+  <p>Runs write experiment configuration, reproducibility provenance, per-seed checkpoints and logs, CSV/JSON summaries, statistical tests, ablations, and plots.</p>
+
+  <h2>Limitations</h2>
+  <ul>
+    <li>The project is not an operational digital twin or safety-certified control system.</li>
+    <li>Synthetic scenarios do not establish real-railway external validity.</li>
+    <li>NTES-style data and G&amp;SR-style predicates require independent validation.</li>
+    <li>Present evidence is not sufficient alone for deployment or regulatory approval.</li>
+  </ul>
+
+  <p><a href="/">&larr; Back to control room</a> &nbsp; | &nbsp; <a href="/api/benchmark">Benchmark API</a></p>
+</main>
+</body>
+</html>

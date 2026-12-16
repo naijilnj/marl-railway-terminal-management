@@ -1,3 +1,11 @@
+"""
+Simplified research rule predicates for railway-scenario evaluation.
+
+These predicates encode selected textbook-style conditions and reward values.
+They are not an authoritative G&SR/SWR implementation, are not independently
+validated, and must not be used for safety-critical dispatch or certification.
+"""
+
 class StationRuleEngine:
 
     # POINT 1 

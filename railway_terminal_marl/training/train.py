@@ -57,7 +57,18 @@ def seed_everything(seed: int, deterministic: bool = False):
 
 def _software_versions():
     versions = {"python": platform.python_version(), "torch": torch.__version__}
-    for package in ("numpy", "gymnasium", "pettingzoo", "stable-baselines3", "matplotlib"):
+    for package in (
+        "numpy",
+        "gymnasium",
+        "pettingzoo",
+        "stable-baselines3",
+        "scipy",
+        "fastapi",
+        "uvicorn",
+        "pydantic",
+        "python-dotenv",
+        "matplotlib",
+    ):
         try:
             versions[package] = metadata.version(package)
         except metadata.PackageNotFoundError:
@@ -69,9 +80,89 @@ def _hardware_metadata(device: str):
     return {
         "platform": platform.platform(),
         "processor": platform.processor(),
+        "machine": platform.machine(),
+        "cpu_count": os.cpu_count(),
         "device_requested": device,
         "cuda_available": torch.cuda.is_available(),
         "cuda_device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
+        "cuda_version": torch.version.cuda,
+    }
+
+
+def reproducibility_manifest(
+    *,
+    training_scenario: str,
+    training_seeds: tuple[int, ...],
+    test_seeds: tuple[int, ...],
+    test_profiles: tuple[str, ...],
+    total_timesteps: int,
+    coordination: str,
+    device: str,
+    include_other_architectures: bool,
+    independent_timesteps: int | None,
+    deterministic_torch: bool = False,
+) -> dict:
+    """Create a self-contained experiment provenance record."""
+    revision = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    status = subprocess.run(
+        ["git", "status", "--short"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return {
+        "source_revision": revision.stdout.strip() if revision.returncode == 0 else None,
+        "source_tree_dirty": bool(status.stdout.strip()),
+        "software_versions": _software_versions(),
+        "hardware": _hardware_metadata(device),
+        "training": {
+            "scenario": training_scenario,
+            "seeds": list(training_seeds),
+            "coordination": coordination,
+            "timesteps_per_seed": total_timesteps,
+            "deterministic_torch": deterministic_torch,
+            "centralized_ppo_hyperparameters": {
+                "policy": "MlpPolicy",
+                "n_steps": 256,
+                "batch_size": 256,
+                "learning_rate": 3e-4,
+                "gamma": 0.98,
+                "ent_coef": 0.01,
+                "device": device,
+            },
+            "include_independent_ppo": include_other_architectures,
+            "independent_ppo_timesteps_per_platform": (
+                independent_timesteps or total_timesteps
+                if include_other_architectures else None
+            ),
+        },
+        "evaluation": {
+            "test_profiles": list(test_profiles),
+            "test_seeds": list(test_seeds),
+            "training_test_seed_overlap": False,
+            "coordination_methods": ["lowest_id", "random", "coordinated"],
+            "deterministic_policy_inference": True,
+            "matched_comparison_unit": "same test profile and evaluation seed",
+            "held_out_baselines": [
+                "fcfs",
+                "priority_first",
+                "best_fit",
+                "shortest_dwell",
+                "matching",
+            ],
+        },
+        "limitations": [
+            "Saved experiments validate the software pipeline, not real-world railway safety.",
+            "Scenario performance does not establish external validity or convergence claims.",
+            "NTES live data and simplified G&SR predicates are research inputs, not safety certification.",
+        ],
     }
 
 
@@ -120,6 +211,10 @@ def make_training_env(
     num_vec_envs: int = 1,
     seed: int = 0,
     coordination: str = "lowest_id",
+    action_masks: bool = True,
+    ignore_disruptions: bool = False,
+    observation_variant: str = "full",
+    reward_mode: str = "full",
 ):
     if num_vec_envs != 1:
         raise ValueError("This adapter currently supports one environment at a time")
@@ -127,7 +222,13 @@ def make_training_env(
         raise ValueError(f"Unknown scenario: {scenario_name}")
     scenario_factory = SCENARIOS[scenario_name]
     raw_env = RailwayTerminusEnv(
-        scenario=scenario_factory(seed), seed=seed, coordination=coordination
+        scenario=scenario_factory(seed),
+        seed=seed,
+        coordination=coordination,
+        action_masks=action_masks,
+        ignore_disruptions=ignore_disruptions,
+        observation_variant=observation_variant,
+        reward_mode=reward_mode,
     )
     return TerminusMultiAgentGymEnv(
         raw_env,
@@ -145,13 +246,23 @@ def train(
     coordination: str = "lowest_id",
     device: str = "auto",
     deterministic: bool = False,
+    action_masks: bool = True,
+    ignore_disruptions: bool = False,
+    observation_variant: str = "full",
+    reward_mode: str = "full",
 ):
     if total_timesteps <= 0:
         raise ValueError("total_timesteps must be positive")
     seed_everything(seed, deterministic=deterministic)
     os.makedirs(output_dir, exist_ok=True)
     env = make_training_env(
-        scenario_name, seed=seed, coordination=coordination
+        scenario_name,
+        seed=seed,
+        coordination=coordination,
+        action_masks=action_masks,
+        ignore_disruptions=ignore_disruptions,
+        observation_variant=observation_variant,
+        reward_mode=reward_mode,
     )
     initial_scenario = SCENARIOS[scenario_name](seed)
     config = {
@@ -167,6 +278,10 @@ def train(
         "ent_coef": 0.01,
         "deterministic_torch": deterministic,
         "device": device,
+        "action_masks": action_masks,
+        "ignore_disruptions": ignore_disruptions,
+        "observation_variant": observation_variant,
+        "reward_mode": reward_mode,
         "training_schedule_seed_rule": "base seed + episode index",
     }
     with open(os.path.join(output_dir, "config.json"), "w", encoding="utf-8") as file:

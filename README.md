@@ -77,7 +77,7 @@ The project pairs **action-masked MAPPO (`MAPPO v3`)**, **Concurrent Masked IPPO
    - **MAPPO (`mappo.py`, `mappo_improved.py`)**: Decentralized parameter-shared actor (with normalized platform ID) + centralized global-state critic, `shaped_v2` reward, and best-validation checkpointing (`MAPPO v3`).
    - **Concurrent Masked IPPO (`independent_concurrent.py`)**: Fixes single-agent training vacuum by training all platform actors concurrently with action masking.
    - **Centralized PPO (`train.py`)**: Joint-observation `MultiDiscrete` Stable-Baselines3 PPO baseline.
-   - **OR & Graph Baselines (`bipartite_matcher.py`, `allocation.py`, `policies.py`)**: FCFS, Priority-First, Greedy Best-Fit, and Kuhn–Munkres Maximum-Weight Bipartite Matching.
+   - **OR & Graph Baselines (`bipartite_matcher.py`, `allocation.py`, `policies.py`)**: FCFS, Priority-First, Greedy Best-Fit, Shortest-Dwell, Kuhn–Munkres Maximum-Weight Bipartite Matching, Lookahead Matching, and MILP Assignment (`scipy.optimize.milp`).
 3. **Real-World MAS Timetable & Disrupted Stress Scenarios**:
    Ingests 288 real trains from [`mgr_train_timetable.xlsx`](file:///e:/Documents/station_master_marl/railway_terminal_marl/data/mgr_train_timetable.xlsx) (`mgr_chennai_central_real` and `mgr_chennai_central_disrupted`), alongside 6 synthetic traffic stress profiles (`low_traffic` through `extreme_stress`).
 4. **Live NTES Telemetry & G&SR Rules Audit**:
@@ -164,6 +164,7 @@ When running `python main.py --serve`, FastAPI serves:
 - **`/signals`** — Live Interlocking & Throat Corridor Schematic
 - **`/dashboard`** — Operations KPIs & G&SR Compliance Gauge
 - **`/benchmark`** — Comparative Algorithm Benchmark Visualizer
+- **`/research`** — Research Framing, Hypotheses & Safeguards
 - **`/api/state`** — Live JSON State Snapshot
 
 ---
@@ -228,6 +229,8 @@ python main.py --benchmark --scenario mgr_chennai_central_disrupted --seed 42
 
 ## 10. Research Reports & Reproducibility
 
+- [`RESEARCH.md`](file:///e:/Documents/station_master_marl/RESEARCH.md) — Research hypotheses (`H1`–`H4`), methodology, data boundaries & safeguards
+- [`researchpaper.tex`](file:///e:/Documents/station_master_marl/researchpaper.tex) — IEEEtran LaTeX manuscript source
 - [`experimental_audit.md`](file:///e:/Documents/station_master_marl/experiments/reports/experimental_audit.md) — Phase 1 dataset validation & paired statistical tests
 - [`ppo_root_cause_analysis.md`](file:///e:/Documents/station_master_marl/experiments/reports/ppo_root_cause_analysis.md) — Diagnosis of Centralized PPO, IPPO, and MAPPO failure modes
 - [`reward_function_design.md`](file:///e:/Documents/station_master_marl/experiments/reports/reward_function_design.md) — `shaped_v2` multi-objective reward specification
